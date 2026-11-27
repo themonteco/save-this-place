@@ -2,9 +2,76 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
 html, body, #root {
   height: 100%;
   margin: 0;
-  background: #E8DEC8;
+  background: #07080C;
+  color: #F7F8FA;
   overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Full-height app shell that respects the real visible viewport on iOS */
+.app-shell {
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+}
+
+/* Hide scrollbars everywhere; the app is touch-first */
+* { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
+
+/* Inputs */
+.field {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 16px;
+  padding: 14px 16px;
+  font-size: 16px;
+  line-height: 1.3;
+  color: #F7F8FA;
+  outline: none;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.field::placeholder { color: rgba(247, 248, 250, 0.38); }
+.field:focus {
+  border-color: rgba(255, 122, 69, 0.55);
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 4px rgba(255, 122, 69, 0.12);
+}
+textarea.field { resize: none; }
+
+button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: default; }
+
+@keyframes stp-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes stp-pulse-ring {
+  0%   { transform: scale(1);    opacity: 0.55; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+@keyframes stp-breathe {
+  0%, 100% { transform: scale(1);    opacity: 0.55; }
+  50%      { transform: scale(1.08); opacity: 0.8; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

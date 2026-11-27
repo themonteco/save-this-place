@@ -11,7 +11,9 @@ export const supabase = createClient(url || '', anonKey || '', {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
-    detectSessionInUrl: false,
+    // Must be true so password-reset links (which carry a recovery token in
+    // the URL) can establish a temporary session and trigger the reset flow.
+    detectSessionInUrl: true,
     // iOS home-screen PWAs deadlock on the default navigator.locks-based
     // auth lock, which freezes the app on the loading screen. Replace it
     // with a no-op lock that just runs the work directly.
@@ -78,7 +80,21 @@ export async function getCurrentUser() {
 }
 
 export function onAuthChange(cb) {
-  return supabase.auth.onAuthStateChange((_evt, session) => cb(session));
+  return supabase.auth.onAuthStateChange((event, session) => cb(session, event));
+}
+
+export async function requestPasswordReset(email) {
+  // Sends a reset email. The link returns the user to the app with a recovery
+  // token in the URL, which fires a PASSWORD_RECOVERY auth event.
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: window.location.origin,
+  });
+  if (error) throw error;
+}
+
+export async function updatePassword(newPassword) {
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) throw error;
 }
 
 // ============ PLACES ============
@@ -110,7 +126,10 @@ export async function fetchPlaces() {
 }
 
 export async function createPlace({ name, notes, lat, lng, accuracy, category, categoryOverride, photo, region, subtype }) {
-  const userId = (await supabase.auth.getUser()).data.user?.id;
+  // Read the user id from the local session (instant, never hangs) rather than
+  // getUser(), which is a network round-trip that can stall on iOS PWAs.
+  const { data: sessionData } = await supabase.auth.getSession();
+  const userId = sessionData?.session?.user?.id;
   if (!userId) throw new Error('Not signed in');
   const { data, error } = await supabase
     .from('places')
@@ -128,13 +147,14 @@ export async function createPlace({ name, notes, lat, lng, accuracy, category, c
   return rowToPlace(data);
 }
 
-export async function updatePlace(id, { name, notes, categoryOverride, subtype, photo }) {
+export async function updatePlace(id, { name, notes, categoryOverride, subtype, photo, region }) {
   const patch = { updated_at: new Date().toISOString() };
   if (name !== undefined) patch.name = name;
   if (notes !== undefined) patch.notes = notes;
   if (categoryOverride !== undefined) patch.category_override = categoryOverride;
   if (subtype !== undefined) patch.subtype = subtype;
   if (photo !== undefined) patch.photo = photo;
+  if (region !== undefined) patch.region = region;
   const { data, error } = await supabase
     .from('places')
     .update(patch)
