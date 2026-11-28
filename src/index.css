@@ -75,3 +75,31 @@ button:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- Map ---------- */
+.stp-map { z-index: 0; background: #0B0C10; outline: none; }
+.stp-map.leaflet-container { font: inherit; background: #0B0C10; }
+.stp-map .leaflet-bottom { bottom: calc(var(--sab) + 84px); }
+.stp-map .leaflet-control-attribution {
+  background: rgba(10, 11, 16, 0.6); color: rgba(247, 248, 250, 0.45);
+  font-size: 10px; padding: 2px 8px; border-radius: 8px 0 0 8px;
+}
+.stp-map .leaflet-control-attribution a { color: rgba(247, 248, 250, 0.6); text-decoration: none; }
+.stp-pin-wrap { background: none; border: none; }
+.stp-pin {
+  width: 38px; height: 38px; border-radius: 50% 50% 50% 6px; transform: rotate(-45deg);
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(145deg, rgba(34, 36, 46, 0.96), rgba(14, 15, 21, 0.96));
+  border: 2px solid var(--ring);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 22px -8px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+.stp-pin-unsorted { border-style: dashed; }
+.stp-pin-emoji { transform: rotate(45deg); font-size: 17px; line-height: 1; }
+.stp-group {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 700; color: #fff;
+  background: linear-gradient(145deg, rgba(255, 122, 69, 0.96), rgba(214, 84, 36, 0.96));
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 10px 22px -8px rgba(0, 0, 0, 0.85), 0 0 0 6px rgba(255, 122, 69, 0.18);
+}

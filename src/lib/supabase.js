@@ -143,6 +143,7 @@ function rowToPlace(row) {
     subtype: row.subtype || null,
     unsorted: !!row.unsorted,
     source: row.source || null,
+    folder: row.folder || null,
     hasPhoto: !!row.photo,
     photo: row.photo,
     createdAt: new Date(row.created_at).getTime()
@@ -160,7 +161,7 @@ export async function fetchPlaces() {
 
 // If the database is missing a newer optional column (the migration has not
 // been run yet), drop that one field and try again instead of failing the save.
-const OPTIONAL_COLUMNS = ['unsorted', 'source', 'region', 'subtype'];
+const OPTIONAL_COLUMNS = ['unsorted', 'source', 'region', 'subtype', 'folder'];
 function missingOptionalColumn(error) {
   const msg = String(error?.message || '');
   if (error?.code !== 'PGRST204' && error?.code !== '42703' && !/column/i.test(msg)) return null;
@@ -190,7 +191,7 @@ async function currentUserId() {
 // `id` and `createdAt` may be supplied by the app. A place saved with no signal
 // keeps its original id and time when it uploads later, and uploading the same
 // id twice is harmless: the second attempt is recognized and treated as done.
-export async function createPlace({ id, name, notes, lat, lng, accuracy, category, categoryOverride, photo, region, subtype, unsorted, source, createdAt }) {
+export async function createPlace({ id, name, notes, lat, lng, accuracy, category, categoryOverride, photo, region, subtype, unsorted, source, folder, createdAt }) {
   const userId = await currentUserId();
   const payload = {
     user_id: userId,
@@ -202,6 +203,8 @@ export async function createPlace({ id, name, notes, lat, lng, accuracy, categor
     unsorted: !!unsorted,
     source: source || 'app'
   };
+  // Only sent when set, so saves keep working on a database without the folder column.
+  if (folder) payload.folder = folder;
   if (id) payload.id = id;
   if (createdAt) payload.created_at = new Date(createdAt).toISOString();
   try {
@@ -218,7 +221,7 @@ export async function createPlace({ id, name, notes, lat, lng, accuracy, categor
   }
 }
 
-export async function updatePlace(id, { name, notes, categoryOverride, category, subtype, photo, region, unsorted }) {
+export async function updatePlace(id, { name, notes, categoryOverride, category, subtype, photo, region, unsorted, folder }) {
   const patch = { updated_at: new Date().toISOString() };
   if (name !== undefined) patch.name = name;
   if (notes !== undefined) patch.notes = notes;
@@ -228,6 +231,7 @@ export async function updatePlace(id, { name, notes, categoryOverride, category,
   if (photo !== undefined) patch.photo = photo;
   if (region !== undefined) patch.region = region;
   if (unsorted !== undefined) patch.unsorted = unsorted;
+  if (folder !== undefined) patch.folder = folder || null;
   const data = await withColumnFallback(patch, (body) =>
     supabase.from('places').update(body).eq('id', id).select().single());
   return rowToPlace(data);

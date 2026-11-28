@@ -1,11 +1,14 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useIsPresent } from "framer-motion";
 import {
   MapPin, Mic, X, Trash2, Check, Navigation, Map,
   Share2, Copy, Send, Camera, Pencil, Search, Sparkles,
   ArrowUp, BookOpen, RefreshCw, LogOut, ChevronRight, AlertCircle, Keyboard,
-  CloudOff, Zap, Inbox
+  CloudOff, Zap, Inbox,
+  Folder, Image as ImageIcon, Link2, Plus, LocateFixed, Route, Maximize2
 } from "lucide-react";
+import MapView, { MiniMap } from "./MapView.jsx";
+import { locationFromText, searchAddress, readPhotoMeta } from "./lib/geo.js";
 import {
   signUp as sbSignUp, signIn as sbSignIn, signOut as sbSignOut,
   getCurrentUser, onAuthChange,
@@ -85,8 +88,33 @@ function timeAgo(ts) {
   if (h < 24) return `${h}h ago`;
   const days = Math.floor(h / 24);
   if (days < 7) return `${days}d ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const date = new Date(ts);
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
 }
+// The exact moment, for telling apart places that were auto-named the same.
+function whenExact(ts) {
+  const date = new Date(ts), now = new Date();
+  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const dayStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((dayStart(now) - dayStart(date)) / 86400000);
+  if (days === 0) return `Today ${time}`;
+  if (days === 1) return `Yesterday ${time}`;
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return `${date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}, ${time}`;
+}
+// Sign-in problems in plain words.
+function authMessage(e, fallback) {
+  const m = String(e?.message || "");
+  if (isNetworkError(e) || /failed to fetch|load failed|network/i.test(m)) return "Can't reach the server. Check your signal and try again.";
+  if (/invalid login credentials/i.test(m)) return "That email or password isn't right.";
+  if (/email not confirmed/i.test(m)) return "Confirm your email first. Check your inbox for the link.";
+  if (/already registered|already been registered|user already exists/i.test(m)) return "That email already has an account. Sign in instead.";
+  if (/rate limit|too many/i.test(m)) return "Too many tries. Wait a minute and try again.";
+  if (/password/i.test(m) && /weak|short|characters/i.test(m)) return "Pick a longer password, at least 6 characters.";
+  return m || fallback;
+}
+const firstAuthMode = () => (getSetting("hadAccount", false) ? "signin" : "signup");
 function haversineMiles(lat1, lng1, lat2, lng2) {
   const R = 3958.8, toRad = (d) => (d * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1), dLng = toRad(lng2 - lng1);
@@ -246,28 +274,67 @@ function Mono({ children }) {
   return <code style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "0.95em", color: T.text, background: "rgba(255,255,255,0.08)", padding: "1px 6px", borderRadius: 6 }}>{children}</code>;
 }
 
+// Pick one of the existing folders, make a new one, or leave the place loose.
+function FolderPicker({ folders, value, onChange }) {
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState("");
+  const all = value && !folders.includes(value) ? [...folders, value] : folders;
+  const commit = () => {
+    const name = text.replace(/\s+/g, " ").trim().slice(0, 40);
+    if (name) {
+      // Reuse an existing folder if the name only differs by capitals.
+      const existing = all.find((f) => f.toLowerCase() === name.toLowerCase());
+      onChange(existing || name);
+    }
+    setText(""); setAdding(false);
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        {all.map((f) => (
+          <Pill key={f} active={value === f} onClick={() => onChange(value === f ? null : f)}><Folder size={13} strokeWidth={2.2} />{f}</Pill>
+        ))}
+        {!adding && <Pill onClick={() => setAdding(true)} tint={T.accent}><Plus size={13} strokeWidth={2.6} />New folder</Pill>}
+      </div>
+      {adding && (
+        <div style={{ display: "flex", gap: 8, marginTop: all.length ? 10 : 0 }}>
+          <input className="field" type="text" autoFocus value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} placeholder="Folder name" aria-label="New folder name" maxLength={40} style={{ padding: "11px 14px" }} />
+          <motion.button whileTap={{ scale: 0.95 }} onClick={commit} disabled={!text.trim()}
+            style={{ padding: "0 16px", borderRadius: 16, fontSize: 15, fontWeight: 600, color: "#fff", flexShrink: 0, background: `linear-gradient(180deg, ${T.accent}, ${T.accentDeep})`, opacity: text.trim() ? 1 : 0.45 }}>Add</motion.button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Grabber() {
   return <div style={{ width: 38, height: 5, borderRadius: 3, background: "rgba(255,255,255,0.22)", margin: "0 auto 18px" }} />;
 }
 
 // Bottom sheet with a frosted panel over a dimmed backdrop.
+function SheetBackdrop({ onClose, z }) {
+  const present = useIsPresent();   // while it fades out, taps go straight through to the screen underneath
+  return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}
+    style={{ position: "absolute", inset: 0, zIndex: z, background: "rgba(0,0,0,0.55)", pointerEvents: present ? "auto" : "none" }} />;
+}
+function SheetPanel({ children, z, maxH }) {
+  const present = useIsPresent();
+  return (
+    <motion.div initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={{ type: "spring", stiffness: 380, damping: 38 }}
+      style={{ position: "absolute", left: 0, right: 0, bottom: 0, zIndex: z + 1, maxHeight: maxH, display: "flex", flexDirection: "column",
+        borderRadius: "30px 30px 0 0", overflow: "hidden", pointerEvents: present ? "auto" : "none", ...frosted({ borderBottom: "none" }) }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "14px 22px", paddingBottom: "calc(var(--sab) + 26px)" }}>
+        <Grabber />
+        {children}
+      </div>
+    </motion.div>
+  );
+}
 function Sheet({ open, onClose, children, z = 30, maxH = "88%" }) {
   return (
     <AnimatePresence>
-      {open && (
-        <>
-          <motion.div key="bd" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}
-            style={{ position: "absolute", inset: 0, zIndex: z, background: "rgba(0,0,0,0.55)" }} />
-          <motion.div key="sh" initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={{ type: "spring", stiffness: 380, damping: 38 }}
-            style={{ position: "absolute", left: 0, right: 0, bottom: 0, zIndex: z + 1, maxHeight: maxH, display: "flex", flexDirection: "column",
-              borderRadius: "30px 30px 0 0", overflow: "hidden", ...frosted({ borderBottom: "none" }) }}>
-            <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "14px 22px", paddingBottom: "calc(var(--sab) + 26px)" }}>
-              <Grabber />
-              {children}
-            </div>
-          </motion.div>
-        </>
-      )}
+      {open && <SheetBackdrop key="bd" onClose={onClose} z={z} />}
+      {open && <SheetPanel key="sh" z={z} maxH={maxH}>{children}</SheetPanel>}
     </AnimatePresence>
   );
 }
@@ -289,7 +356,7 @@ function Thumb({ place, size = 46 }) {
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", mode: "signup", error: "", notice: "", busy: false });
+  const [authForm, setAuthForm] = useState(() => ({ name: "", email: "", password: "", mode: firstAuthMode(), error: "", notice: "", busy: false }));
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
 
@@ -317,6 +384,8 @@ export default function App() {
   const [editPhotoChanged, setEditPhotoChanged] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [hfConfirm, setHfConfirm] = useState(null);      // "new" | "off" while asking "are you sure?"
+  const [groupPick, setGroupPick] = useState(null);      // ids of places stacked on one map spot
   const [shareAppOpen, setShareAppOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [catFilter, setCatFilter] = useState("all");
@@ -339,6 +408,22 @@ export default function App() {
   const [handsFreeOpen, setHandsFreeOpen] = useState(false);
   const [handsFree, setHandsFree] = useState({ loading: false, exists: false, key: null, setupNeeded: false, error: "", busy: false });
 
+  // Map, folders, and the other ways to add a place
+  const [mapFilter, setMapFilter] = useState("all");                  // all | unsorted | cat:<key> | folder:<name>
+  const [showPath, setShowPathState] = useState(() => getSetting("showPath", false));
+  const [pinDrop, setPinDrop] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addMode, setAddMode] = useState("menu");                     // menu | link | search
+  const [addText, setAddText] = useState("");
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState("");
+  const [searchResults, setSearchResults] = useState(null);
+  const [draft, setDraft] = useState(null);                           // a place being added by link, search, photo, or dropped pin
+  const [draftForm, setDraftForm] = useState({ name: "", notes: "", folder: null });
+  const [photoAsk, setPhotoAsk] = useState(null);                     // a picked photo that carries no location
+  const [fieldGroup, setFieldGroupState] = useState(() => getSetting("fieldGroup", "area")); // area | folder
+  const [afterSave, setAfterSaveState] = useState(() => getSetting("afterSave", "none"));    // none | details
+
   const recognitionRef = useRef(null);
   const askRecognitionRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -358,6 +443,12 @@ export default function App() {
   const placesRef = useRef([]);
   const editRecognitionRef = useRef(null);
   const editingPlaceIdRef = useRef(null);
+  const mapRef = useRef(null);
+  const addPhotoInputRef = useRef(null);
+  const editFromDetailRef = useRef(false);  // was the place's own page open when editing started?
+  const returnScreenRef = useRef("home");   // where to land after the green "Saved" screen
+  const pinExtrasRef = useRef(null);        // a photo waiting for the person to drop its pin
+  const afterSaveRef = useRef(afterSave);
 
   /* ---------- Auth bootstrap (with a hard timeout so the loading screen can never stick) ---------- */
   useEffect(() => {
@@ -395,6 +486,7 @@ export default function App() {
 
   useEffect(() => { placesRef.current = places; }, [places]);
   useEffect(() => { editingPlaceIdRef.current = editingPlace?.id || null; }, [editingPlace]);
+  useEffect(() => { afterSaveRef.current = afterSave; }, [afterSave]);
 
   /* ---------- Upload anything that was saved without signal ---------- */
   const syncQueue = async () => {
@@ -520,15 +612,22 @@ export default function App() {
     return () => { cancelled = true; };
   }, [places, currentUser?.id, online]);
 
+  // Remember that this phone has an account, so next time it opens on Sign in.
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    setSetting("hadAccount", true);
+    setAuthForm((f) => ({ ...f, mode: "signin", name: "", password: "", error: "", notice: "" }));
+  }, [currentUser?.id]);
+
   const showToast = (m) => {
     setToast(m);
     clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(""), 2200);
+    toastTimerRef.current = setTimeout(() => setToast(""), Math.min(5000, Math.max(2200, String(m).length * 65)));
   };
   useEffect(() => () => clearTimeout(toastTimerRef.current), []);
 
   /* ============ AUTH ============ */
-  const blankAuth = { name: "", email: "", password: "", mode: "signup", error: "", notice: "", busy: false };
+  const blankAuth = { name: "", email: "", password: "", mode: "signin", error: "", notice: "", busy: false };
   const doSignUp = async () => {
     const name = authForm.name.trim(), email = authForm.email.trim().toLowerCase(), password = authForm.password;
     if (!name) return setAuthForm((f) => ({ ...f, error: "Add your name." }));
@@ -541,7 +640,7 @@ export default function App() {
       if (u) { setCurrentUser(u); setAuthForm(blankAuth); }
       else setAuthForm((f) => ({ ...f, busy: false, mode: "signin", error: "", notice: "Account created. Check your email to confirm, then sign in." }));
     } catch (e) {
-      setAuthForm((f) => ({ ...f, busy: false, error: e.message || "Sign up failed." }));
+      setAuthForm((f) => ({ ...f, busy: false, error: authMessage(e, "Couldn't create the account. Try again.") }));
     }
   };
   const doSignIn = async () => {
@@ -554,7 +653,7 @@ export default function App() {
       setCurrentUser(await getCurrentUser());
       setAuthForm(blankAuth);
     } catch (e) {
-      setAuthForm((f) => ({ ...f, busy: false, error: e.message || "Sign in failed." }));
+      setAuthForm((f) => ({ ...f, busy: false, error: authMessage(e, "Couldn't sign in. Try again.") }));
     }
   };
   const doForgot = async () => {
@@ -565,7 +664,7 @@ export default function App() {
       await requestPasswordReset(email);
       setAuthForm((f) => ({ ...f, busy: false, notice: "Check your email for a reset link. It can take a minute and may land in spam." }));
     } catch (e) {
-      setAuthForm((f) => ({ ...f, busy: false, error: e.message || "Couldn't send reset email." }));
+      setAuthForm((f) => ({ ...f, busy: false, error: authMessage(e, "Couldn't send the reset email. Try again.") }));
     }
   };
   const doReset = async () => {
@@ -577,12 +676,13 @@ export default function App() {
       const u = await getCurrentUser();
       setRecoveryMode(false); setCurrentUser(u); setAuthForm(blankAuth);
     } catch (e) {
-      setAuthForm((f) => ({ ...f, busy: false, error: e.message || "Couldn't update password." }));
+      setAuthForm((f) => ({ ...f, busy: false, error: authMessage(e, "Couldn't update the password. Try again.") }));
     }
   };
   const doSignOut = async () => {
     try { await sbSignOut(); } catch (e) {}
     setCurrentUser(null); setShowProfile(false); setHandsFreeOpen(false); setScreen("home");
+    setAddOpen(false); setDraft(null); setPhotoAsk(null); setPinDrop(false); setMapFilter("all"); pinExtrasRef.current = null;
     setSelectedPlace(null); setEditingPlace(null);
     setTranscript(""); setSavePhase("idle"); setSaveError("");
     setManualMode(false); setManualName(""); setManualNotes(""); setManualPhoto(null);
@@ -635,7 +735,7 @@ export default function App() {
   // Voice save: listen for a description while GPS locks on.
   const handleSavePress = () => {
     resetCapture();
-    quickRef.current = false;
+    quickRef.current = false; returnScreenRef.current = "home";
     setSavePhase("listening"); setScreen("capturing");
     startListening();
     requestLocationInParallel();
@@ -644,7 +744,7 @@ export default function App() {
   // Instant save: one tap, no talking. Pins the spot and files it under Unsorted.
   const handleQuickSave = () => {
     resetCapture();
-    quickRef.current = true;
+    quickRef.current = true; returnScreenRef.current = "home";
     captureTranscriptDoneRef.current = true;
     setSavePhase("processing"); setScreen("capturing");
     requestLocationInParallel();
@@ -751,7 +851,8 @@ export default function App() {
       lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy ?? null,
       category: finalCategory, categoryOverride: null,
       photo: photo || null, region, subtype,
-      unsorted: !!opts.unsorted, source: "app", createdAt: Date.now(),
+      unsorted: !!opts.unsorted, source: opts.source || "app", createdAt: opts.createdAt || Date.now(),
+      folder: opts.folder || null,
       autoNamed: !!opts.autoNamed
     };
 
@@ -780,9 +881,19 @@ export default function App() {
     }
     if (captureCancelledRef.current) return;
 
-    setSavedInfo({ name: (saved || draft).name, offline: queued, unsorted: draft.unsorted });
+    const finalId = (saved || draft).id;
+    const askDetails = afterSaveRef.current === "details" && !opts.skipDetails;
+    setSavedInfo({ name: (saved || draft).name, offline: queued, unsorted: draft.unsorted && !askDetails });
     setScreen("saved");
-    setTimeout(() => { setScreen((cur) => (cur === "saved" ? "home" : cur)); setSavePhase("idle"); }, queued ? 2400 : 1600);
+    setTimeout(() => {
+      setScreen((cur) => (cur === "saved" ? (returnScreenRef.current || "home") : cur));
+      setSavePhase("idle");
+      // "Ask for details" mode: open the new place so a name, folder, or photo can be added right away.
+      if (askDetails && !captureCancelledRef.current) {
+        const fresh = placesRef.current.find((p) => p.id === finalId);
+        if (fresh) openEdit(fresh);
+      }
+    }, queued ? 2400 : 1600);
   };
 
   const stopSpeechRecognition = () => { try { recognitionRef.current?.stop(); } catch (e) {} };
@@ -831,8 +942,9 @@ export default function App() {
 
   /* ============ EDIT / DELETE / SHARE ============ */
   const openEdit = (p) => {
-    setEditForm({ name: p.autoNamed || (p.unsorted && /^(Pinned spot|Saved place)$/.test(p.name)) ? "" : p.name, notes: p.notes || "", categoryOverride: p.categoryOverride || null });
+    setEditForm({ name: p.autoNamed || (p.unsorted && /^(Pinned spot|Saved place)$/.test(p.name)) ? "" : p.name, notes: p.notes || "", categoryOverride: p.categoryOverride || null, folder: p.folder || null });
     setEditPhoto(p.photo || null); setEditPhotoChanged(false);
+    editFromDetailRef.current = selectedPlace?.id === p.id;
     setEditingPlace(p); setSelectedPlace(null); setConfirmDelete(false);
   };
 
@@ -856,7 +968,7 @@ export default function App() {
     try {
       if (place.pending) {
         // Still waiting to upload: change the copy on the phone.
-        const patch = { name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false, autoNamed: false };
+        const patch = { name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false, autoNamed: false, folder: editForm.folder || null };
         if (editPhotoChanged) patch.photo = editPhoto;
         await updateQueued(place.id, patch);
         const updated = { ...place, ...patch };
@@ -865,6 +977,7 @@ export default function App() {
       } else {
         const updated = await rejectAfter(updatePlace(place.id, {
           name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false,
+          folder: editForm.folder || null,
           photo: editPhotoChanged ? editPhoto : undefined
         }), 12000);
         const merged = { ...updated, photo: updated.photo || (editPhotoChanged ? editPhoto : place.photo) };
@@ -876,7 +989,7 @@ export default function App() {
     }
     setEditBusy(false);
   };
-  const cancelEdit = () => { stopEditDictation(); const c = editingPlace; setEditingPlace(null); if (c) setSelectedPlace(placesRef.current.find((p) => p.id === c.id) || null); };
+  const cancelEdit = () => { stopEditDictation(); const c = editingPlace; setEditingPlace(null); if (c && editFromDetailRef.current) setSelectedPlace(placesRef.current.find((p) => p.id === c.id) || null); };
   const removePlace = async (id) => {
     const place = placesRef.current.find((p) => p.id === id);
     try {
@@ -979,6 +1092,8 @@ export default function App() {
     setShowProfile(false); setHandsFreeOpen(true);
     const uid = currentUser?.id;
     const localKey = uid ? getSetting(`quickKey.${uid}`, null) : null;
+    setHfConfirm(null);
+    if (!isOnline()) { setHandsFree({ loading: false, exists: !!localKey, key: localKey, setupNeeded: false, busy: false, error: localKey ? "" : "You're offline. Connect to set this up." }); return; }
     setHandsFree({ loading: true, exists: false, key: localKey, setupNeeded: false, error: "", busy: false });
     try {
       const status = await rejectAfter(getQuickKeyStatus(), 10000);
@@ -992,6 +1107,7 @@ export default function App() {
   };
   const makeHandsFreeKey = async () => {
     const uid = currentUser?.id; if (!uid) return;
+    setHfConfirm(null);
     setHandsFree((h) => ({ ...h, busy: true, error: "" }));
     try {
       const key = await rejectAfter(createQuickKey(), 12000);
@@ -1004,6 +1120,7 @@ export default function App() {
   };
   const turnOffHandsFree = async () => {
     const uid = currentUser?.id; if (!uid) return;
+    setHfConfirm(null);
     setHandsFree((h) => ({ ...h, busy: true, error: "" }));
     try {
       await rejectAfter(revokeQuickKey(), 12000);
@@ -1013,6 +1130,104 @@ export default function App() {
     } catch (e) {
       setHandsFree((h) => ({ ...h, busy: false, error: isNetworkError(e) ? "No signal. Try again when you're online." : "Couldn't turn it off. Try again." }));
     }
+  };
+
+  /* ============ MAP, FOLDERS, AND OTHER WAYS TO ADD ============ */
+  const setShowPath = (v) => { setShowPathState(v); setSetting("showPath", v); };
+  const setFieldGroup = (v) => { setFieldGroupState(v); setSetting("fieldGroup", v); };
+  const setAfterSave = (v) => { setAfterSaveState(v); setSetting("afterSave", v); };
+
+  const openAdd = () => { setAddMode("menu"); setAddText(""); setAddError(""); setSearchResults(null); setAddBusy(false); setAddOpen(true); };
+  const startDraft = (d) => {
+    setAddOpen(false); setPhotoAsk(null);
+    setDraftForm({ name: d.name || "", notes: "", folder: null });
+    setDraft(d);
+  };
+
+  // Paste a link from Apple Maps or Google Maps, or plain coordinates.
+  const submitLink = async () => {
+    const text = addText.trim(); if (!text || addBusy) return;
+    setAddBusy(true); setAddError("");
+    try {
+      const found = await locationFromText(text);
+      startDraft({ lat: found.lat, lng: found.lng, name: found.name || "", source: "link" });
+    } catch (e) { setAddError(e?.message || "Couldn't read that."); }
+    setAddBusy(false);
+  };
+  const pasteFromClipboard = async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) { setAddText(t); setAddError(""); } else showToast("Nothing to paste"); }
+    catch (e) { showToast("Paste it into the box instead"); }
+  };
+
+  // Look up a place or address by name.
+  const submitSearch = async () => {
+    const text = addText.trim(); if (text.length < 2 || addBusy) return;
+    setAddBusy(true); setAddError(""); setSearchResults(null);
+    try {
+      const results = await searchAddress(text, userLocation);
+      setSearchResults(results);
+      if (!results.length) setAddError("Nothing found. Try a fuller name or add the city.");
+    } catch (e) { setAddError(isNetworkError(e) ? "No signal. Search needs a connection." : "Search isn't available right now. Try again."); }
+    setAddBusy(false);
+  };
+
+  // Pick a photo: its own location and date become the place.
+  const handleAddPhoto = async (e) => {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file) return;
+    setAddOpen(false);
+    try {
+      const [meta, photo] = await Promise.all([readPhotoMeta(file), compressImage(file)]);
+      if (meta.lat != null) startDraft({ lat: meta.lat, lng: meta.lng, photo, createdAt: meta.takenAt, source: "photo", fromPhoto: true });
+      else setPhotoAsk({ photo, takenAt: meta.takenAt });
+    } catch (err) { showToast("Couldn't read that photo"); }
+  };
+  const usePhotoHere = async () => {
+    const pending = photoAsk; if (!pending) return;
+    setPhotoAsk(null);
+    const loc = userLocation || await getLocationOnce();
+    if (!loc) { showToast("Couldn't get your location"); setPhotoAsk(pending); return; }
+    setUserLocation(loc);
+    startDraft({ lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, photo: pending.photo, source: "photo" });
+  };
+  const usePhotoOnMap = () => {
+    const pending = photoAsk; if (!pending) return;
+    pinExtrasRef.current = { photo: pending.photo, createdAt: pending.takenAt || null, source: "photo" };
+    setPhotoAsk(null); setScreen("map"); setPinDrop(true);
+  };
+
+  // Map: drop a pin at the middle of the screen.
+  const startPinDrop = () => { setAddOpen(false); setSelectedPlace(null); setScreen("map"); setPinDrop(true); };
+  const cancelPinDrop = () => { setPinDrop(false); pinExtrasRef.current = null; };
+  const confirmPinDrop = () => {
+    const c = mapRef.current?.getCenter();
+    if (!c) { showToast("Map isn't ready yet"); return; }
+    const extras = pinExtrasRef.current || {};
+    pinExtrasRef.current = null; setPinDrop(false);
+    startDraft({ lat: c.lat, lng: c.lng, source: "pin", ...extras });
+  };
+  const locateMe = async () => {
+    const loc = await getLocationOnce();
+    if (!loc) { showToast("Couldn't get your location"); return; }
+    setUserLocation(loc); mapRef.current?.flyTo(loc.lat, loc.lng, 14);
+  };
+
+  // Save a place that was added by link, search, photo, or dropped pin.
+  const saveDraft = async (withName) => {
+    const d = draft; if (!d) return;
+    const name = withName ? draftForm.name.trim() : "";
+    if (withName && !name) return;
+    setDraft(null);
+    resetCapture();
+    quickRef.current = true; returnScreenRef.current = ["map", "list"].includes(screen) ? screen : "home";
+    captureTranscriptDoneRef.current = true; captureProcessedRef.current = true;
+    const loc = { lat: d.lat, lng: d.lng, accuracy: d.accuracy ?? null };
+    captureLocationRef.current = loc; captureLocationDoneRef.current = true;
+    setLocationTick((t) => t + 1);
+    setSavePhase("processing"); setScreen("capturing");
+    await commitSave(name || "Pinned spot", draftForm.notes, name ? null : "default", loc, d.photo || null, {
+      unsorted: !name, autoNamed: !name, folder: draftForm.folder, createdAt: d.createdAt || null, source: d.source, skipDetails: true
+    });
   };
 
   /* ============ ASK ============ */
@@ -1098,7 +1313,7 @@ ${JSON.stringify(ctx, null, 2)}`;
       }).filter(Boolean);
       setAskResponse(parsed);
     } catch (e) {
-      setAskError("Couldn't reach the guide right now. Try again in a moment.");
+      setAskError(isNetworkError(e) || !isOnline() ? "No signal. Ask needs a connection. Your places are still in the Field Book." : "Couldn't get an answer just now. Try again in a moment.");
     }
     setAskLoading(false);
   };
@@ -1111,7 +1326,7 @@ ${JSON.stringify(ctx, null, 2)}`;
     return places.filter((p) => {
       if (catFilter !== "all" && getCategoryKey(p) !== catFilter) return false;
       if (!q) return true;
-      return p.name.toLowerCase().includes(q) || (p.notes || "").toLowerCase().includes(q) || (p.region || "").toLowerCase().includes(q);
+      return p.name.toLowerCase().includes(q) || (p.notes || "").toLowerCase().includes(q) || (p.region || "").toLowerCase().includes(q) || (p.folder || "").toLowerCase().includes(q);
     });
   }, [places, searchQuery, catFilter]);
   const unsortedPlaces = useMemo(() => filteredPlaces.filter((p) => p.unsorted), [filteredPlaces]);
@@ -1136,6 +1351,19 @@ ${JSON.stringify(ctx, null, 2)}`;
   }, [filteredPlaces]);
 
   // One row in the Field Book. Unsorted rows open straight into naming.
+  const hfConfirmBox = hfConfirm && (
+    <div style={{ borderRadius: 18, padding: "14px 14px 12px", marginTop: 8, ...glass() }}>
+      <p style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>{hfConfirm === "new" ? "Make a new key?" : "Turn off hands-free?"}</p>
+      <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, marginBottom: 12 }}>
+        {hfConfirm === "new" ? "Your Siri shortcut stops working until you paste the new key into it." : "Your Siri shortcut stops saving places. You can turn it back on later with a new key."}
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <Btn variant="glass" onClick={() => setHfConfirm(null)}>Keep it</Btn>
+        <Btn variant="danger" onClick={hfConfirm === "new" ? makeHandsFreeKey : turnOffHandsFree} disabled={handsFree.busy}>{hfConfirm === "new" ? "Yes, new key" : "Yes, turn off"}</Btn>
+      </div>
+    </div>
+  );
+
   const renderPlaceRow = (place, i, isUnsorted) => {
     const cat = CATEGORIES[getCategoryKey(place)];
     const sub = getSubtypeMeta(getCategoryKey(place), place.subtype);
@@ -1148,13 +1376,13 @@ ${JSON.stringify(ctx, null, 2)}`;
             <p style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{place.name}</p>
             <p style={{ fontSize: 13, color: T.sub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {place.pending ? (
-                <span style={{ color: place.syncError ? T.danger : T.accent, fontWeight: 600 }}>{place.syncError ? "Couldn't upload" : "On your phone, waiting for signal"}</span>
+                <span style={{ color: place.syncError ? T.danger : T.accent, fontWeight: 600 }}>{place.syncError ? "Couldn't upload" : "Waiting for signal"}</span>
               ) : isUnsorted ? (
                 <span style={{ color: T.accent, fontWeight: 600 }}>Needs a name</span>
               ) : (
                 <span style={{ color: cat.tint, fontWeight: 600 }}>{sub ? sub.label : cat.label}</span>
               )}
-              <span style={{ color: T.faint }}> · </span>{timeAgo(place.createdAt)}
+              <span style={{ color: T.faint }}> · </span>{isUnsorted ? whenExact(place.createdAt) : timeAgo(place.createdAt)}
               {place.notes && <><span style={{ color: T.faint }}> · </span>{place.notes}</>}
             </p>
           </div>
@@ -1170,7 +1398,36 @@ ${JSON.stringify(ctx, null, 2)}`;
     );
   };
 
-  const showTabBar = ["home", "list", "ask"].includes(screen);
+  const folders = useMemo(() => [...new Set(places.map((p) => p.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [places]);
+  const groupedByFolder = useMemo(() => {
+    const by = {};
+    for (const p of filteredPlaces) {
+      if (p.unsorted) continue;
+      const f = p.folder || "No folder";
+      (by[f] = by[f] || []).push(p);
+    }
+    const names = Object.keys(by).sort((a, b) => (a === "No folder" ? 1 : b === "No folder" ? -1 : a.localeCompare(b)));
+    return names.map((f) => [f, by[f].slice().sort((a, b) => b.createdAt - a.createdAt)]);
+  }, [filteredPlaces]);
+  const byFolder = fieldGroup === "folder" && folders.length > 0;
+  const fieldGroups = byFolder ? groupedByFolder : groupedByRegion;
+
+  const mapPlaces = useMemo(() => places.filter((p) => {
+    if (mapFilter === "all") return true;
+    if (mapFilter === "unsorted") return p.unsorted;
+    if (mapFilter.startsWith("cat:")) return getCategoryKey(p) === mapFilter.slice(4);
+    if (mapFilter.startsWith("folder:")) return p.folder === mapFilter.slice(7);
+    return true;
+  }), [places, mapFilter]);
+  const mapPins = useMemo(() => mapPlaces.map((p) => {
+    const key = getCategoryKey(p), sub = getSubtypeMeta(key, p.subtype);
+    return { id: p.id, lat: p.lat, lng: p.lng, emoji: (sub || CATEGORIES[key]).emoji, tint: CATEGORIES[key].tint, pending: !!p.pending, unsorted: !!p.unsorted };
+  }), [mapPlaces]);
+  const pathPoints = useMemo(() => (showPath ? [...mapPlaces].sort((a, b) => a.createdAt - b.createdAt).map((p) => [p.lat, p.lng]) : null), [mapPlaces, showPath]);
+  // A filter that no longer matches anything (folder emptied, last unsorted place named) falls back to All.
+  useEffect(() => { if (mapFilter !== "all" && places.length > 0 && mapPlaces.length === 0) setMapFilter("all"); }, [mapFilter, mapPlaces.length, places.length]);
+
+  const showTabBar = ["home", "list", "ask", "map"].includes(screen) && !pinDrop;
   const locDone = captureLocationDoneRef.current, locErr = captureLocationRef.current?.error;
 
   /* ============================================================
@@ -1251,6 +1508,7 @@ ${JSON.stringify(ctx, null, 2)}`;
 
         <input ref={editFileInputRef} type="file" accept="image/*" onChange={(e) => handlePhotoPick(e, "edit")} style={{ display: "none" }} />
         <input ref={fileInputRef} type="file" accept="image/*" onChange={(e) => handlePhotoPick(e, "manual")} style={{ display: "none" }} />
+        <input ref={addPhotoInputRef} type="file" accept="image/*" aria-label="Choose a photo to save as a place" onChange={handleAddPhoto} style={{ display: "none" }} />
 
         {/* Header */}
         <div style={{ position: "relative", zIndex: 10, display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -1293,11 +1551,14 @@ ${JSON.stringify(ctx, null, 2)}`;
                 <p style={{ textAlign: "center", fontSize: 13, color: T.mute }}>
                   {saveMode === "quick" ? "One tap pins this spot. Name it later." : "Tap, then describe the spot. I'll name it for you."}
                 </p>
-                {saveMode === "quick" ? (
-                  <Pill onClick={handleSavePress} style={{ padding: "9px 14px" }}><Mic size={14} strokeWidth={2.2} />Describe it instead</Pill>
-                ) : (
-                  <Pill onClick={handleQuickSave} style={{ padding: "9px 14px" }}><Zap size={14} strokeWidth={2.2} />Instant save, no talking</Pill>
-                )}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+                  {saveMode === "quick" ? (
+                    <Pill onClick={handleSavePress} style={{ padding: "9px 14px" }}><Mic size={14} strokeWidth={2.2} />Describe it instead</Pill>
+                  ) : (
+                    <Pill onClick={handleQuickSave} style={{ padding: "9px 14px" }}><Zap size={14} strokeWidth={2.2} />Instant save, no talking</Pill>
+                  )}
+                  <Pill onClick={openAdd} style={{ padding: "9px 14px" }}><Plus size={14} strokeWidth={2.4} />More ways</Pill>
+                </div>
               </div>
             </motion.div>
           )}
@@ -1368,6 +1629,7 @@ ${JSON.stringify(ctx, null, 2)}`;
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                     <input className="field" type="text" autoFocus value={manualName} onChange={(e) => setManualName(e.target.value)} placeholder="Place name" style={{ fontSize: 17, fontWeight: 500 }} />
                     <input className="field" type="text" value={manualNotes} onChange={(e) => setManualNotes(e.target.value)} placeholder="Notes (optional)" />
+                    <Btn variant="primary" size="lg" onClick={manualSubmitSave} disabled={!manualName.trim()}>Save place</Btn>
                     {manualPhoto ? (
                       <div style={{ position: "relative", borderRadius: 18, overflow: "hidden", border: `1px solid ${T.line}` }}>
                         <img src={manualPhoto} alt="" style={{ width: "100%", height: 170, objectFit: "cover", display: "block" }} />
@@ -1377,9 +1639,6 @@ ${JSON.stringify(ctx, null, 2)}`;
                       <Btn variant="glass" onClick={() => fileInputRef.current?.click()} icon={Camera}>Add a photo</Btn>
                     )}
                     <Btn variant="ghost" onClick={retryListening} icon={Mic}>Try voice again</Btn>
-                  </div>
-                  <div style={{ marginTop: "auto", paddingTop: 16 }}>
-                    <Btn variant="primary" size="lg" onClick={manualSubmitSave} disabled={!manualName.trim()}>Save place</Btn>
                   </div>
                 </div>
               )}
@@ -1403,6 +1662,77 @@ ${JSON.stringify(ctx, null, 2)}`;
                   {savedInfo.offline ? "No signal, so it's saved on your phone. It uploads by itself when you're back online." : "It's in Unsorted. Name it whenever you like."}
                 </p>
               )}
+            </motion.div>
+          )}
+
+          {/* ---------------- MAP ---------------- */}
+          {screen === "map" && (
+            <motion.div key="map" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}
+              style={{ position: "relative", zIndex: 10, flex: 1, minHeight: 0, overflow: "hidden", borderTop: `1px solid ${T.line}` }}>
+              <MapView ref={mapRef} pins={mapPins} pathPoints={pathPoints} userLocation={userLocation} fitKey={`${mapFilter}|${places.length > 0}`}
+                onSelect={(id) => { if (pinDrop) return; const pl = placesRef.current.find((x) => x.id === id); if (pl) { setSelectedPlace(pl); setConfirmDelete(false); } }}
+                onSelectGroup={(ids) => { if (!pinDrop) setGroupPick(ids); }} />
+
+              {/* Filter chips */}
+              {!pinDrop && places.length > 0 && (
+                <div style={{ position: "absolute", top: 10, left: 0, right: 0, zIndex: 5, display: "flex", gap: 8, overflowX: "auto", padding: "0 16px" }}>
+                  {[{ id: "all", label: `All ${places.length}` },
+                    ...(unsortedCount > 0 ? [{ id: "unsorted", label: "Unsorted", tint: T.accent }] : []),
+                    ...folders.map((f) => ({ id: `folder:${f}`, label: f, icon: true })),
+                    ...presentCategories.map((k) => ({ id: `cat:${k}`, label: CATEGORIES[k].label, tint: CATEGORIES[k].tint, emoji: CATEGORIES[k].emoji }))
+                  ].map((chip) => (
+                    <Pill key={chip.id} active={mapFilter === chip.id} tint={chip.tint} onClick={() => setMapFilter(mapFilter === chip.id ? "all" : chip.id)}
+                      style={{ flexShrink: 0, backdropFilter: BLUR, WebkitBackdropFilter: BLUR, ...(mapFilter === chip.id ? {} : { background: T.panel }) }}>
+                      {chip.icon && <Folder size={13} strokeWidth={2.2} />}{chip.emoji && <span>{chip.emoji}</span>}{chip.label}
+                    </Pill>
+                  ))}
+                </div>
+              )}
+
+              {/* Map controls */}
+              {!pinDrop && (
+                <div style={{ position: "absolute", right: 14, bottom: "calc(var(--sab) + 100px)", zIndex: 5, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <IconBtn onClick={() => setShowPath(!showPath)} label={showPath ? "Hide trip path" : "Show trip path"} size={44} style={{ ...frosted(), color: showPath ? T.accent : T.text, ...(showPath ? { border: `1px solid ${alpha(T.accent, 0.5)}` } : {}) }}><Route size={19} strokeWidth={2.1} /></IconBtn>
+                  <IconBtn onClick={() => mapRef.current?.fit()} label="Show all places" size={44} style={{ ...frosted(), color: T.text }}><Maximize2 size={18} strokeWidth={2.1} /></IconBtn>
+                  <IconBtn onClick={locateMe} label="Go to my location" size={44} style={{ ...frosted(), color: T.text }}><LocateFixed size={19} strokeWidth={2.1} /></IconBtn>
+                </div>
+              )}
+              {!pinDrop && (
+                <div style={{ position: "absolute", left: 14, bottom: "calc(var(--sab) + 100px)", zIndex: 5 }}>
+                  <motion.button whileTap={{ scale: 0.96 }} onClick={startPinDrop}
+                    style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 16px", borderRadius: 999, fontSize: 14, fontWeight: 600, color: T.text, ...frosted() }}>
+                    <Plus size={16} strokeWidth={2.4} color={T.accent} />Drop a pin
+                  </motion.button>
+                </div>
+              )}
+
+              {/* Empty and offline notes */}
+              {!pinDrop && places.length === 0 && !placesLoading && (
+                <div style={{ position: "absolute", left: 24, right: 24, top: "32%", zIndex: 4, textAlign: "center", padding: "18px 20px", borderRadius: 22, ...frosted() }}>
+                  <p style={{ fontSize: 17, fontWeight: 600, letterSpacing: "-0.01em" }}>Your map starts here</p>
+                  <p style={{ fontSize: 14, color: T.sub, marginTop: 6, lineHeight: 1.5 }}>Every place you save shows up as a pin. Save one, or drop a pin anywhere.</p>
+                </div>
+              )}
+              {!online && !pinDrop && (
+                <div style={{ position: "absolute", left: "50%", transform: "translateX(-50%)", top: places.length > 0 ? 56 : 12, zIndex: 5, padding: "7px 12px", borderRadius: 999, fontSize: 12, fontWeight: 600, color: T.sub, whiteSpace: "nowrap", ...frosted() }}>
+                  No signal. Your pins still show.
+                </div>
+              )}
+
+              {/* Drop-a-pin mode */}
+              {pinDrop && (<>
+                <div aria-hidden style={{ position: "absolute", left: "50%", top: "50%", zIndex: 5, pointerEvents: "none", transform: "translate(-50%, -100%)" }}>
+                  <MapPin size={46} strokeWidth={1.6} color="#fff" fill={T.accent} style={{ filter: "drop-shadow(0 8px 14px rgba(0,0,0,0.6))" }} />
+                </div>
+                <div aria-hidden style={{ position: "absolute", left: "50%", top: "50%", zIndex: 5, pointerEvents: "none", width: 8, height: 4, borderRadius: "50%", background: "rgba(0,0,0,0.55)", transform: "translate(-50%, -1px)" }} />
+                <div style={{ position: "absolute", left: 16, right: 16, top: 12, zIndex: 5, textAlign: "center", padding: "10px 14px", borderRadius: 16, fontSize: 14, fontWeight: 600, ...frosted() }}>
+                  Move the map so the pin sits on the spot
+                </div>
+                <div style={{ position: "absolute", left: 16, right: 16, bottom: "calc(var(--sab) + 18px)", zIndex: 5, display: "grid", gridTemplateColumns: "1fr 1.6fr", gap: 8 }}>
+                  <Btn variant="dark" onClick={cancelPinDrop} style={{ ...frosted() }}>Cancel</Btn>
+                  <Btn variant="primary" onClick={confirmPinDrop} icon={Check}>Save this spot</Btn>
+                </div>
+              </>)}
             </motion.div>
           )}
 
@@ -1496,9 +1826,9 @@ ${JSON.stringify(ctx, null, 2)}`;
           {screen === "list" && (
             <motion.div key="list" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12 }} transition={{ duration: 0.2 }}
               style={{ position: "relative", zIndex: 10, flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-              <div style={{ padding: "8px 24px 10px" }}>
-                <Title size={34}>Field Book</Title>
-                <p style={{ fontSize: 16, color: T.sub, marginTop: 4 }}>{places.length === 0 ? "Nothing saved yet." : `${places.length} ${places.length === 1 ? "place" : "places"}`}</p>
+              <div style={{ padding: "6px 24px 10px", display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
+                <Title size={30}>Field Book</Title>
+                <p style={{ fontSize: 14, color: T.sub, flexShrink: 0 }}>{places.length === 0 ? "Nothing saved yet." : `${places.length} ${places.length === 1 ? "place" : "places"}`}</p>
               </div>
               {places.length > 0 && (
                 <div style={{ padding: "0 24px 8px" }}>
@@ -1507,8 +1837,21 @@ ${JSON.stringify(ctx, null, 2)}`;
                     <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search places" style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", outline: "none", padding: "12px 4px", fontSize: 16, color: T.text }} />
                     {searchQuery && <IconBtn onClick={() => setSearchQuery("")} label="Clear" size={26}><X size={12} strokeWidth={2.6} /></IconBtn>}
                   </div>
+                  {folders.length > 0 && (
+                    <div role="group" aria-label="Group places by" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 3, padding: 3, borderRadius: 12, marginTop: 8, ...glass() }}>
+                      {[{ id: "area", label: "By area" }, { id: "folder", label: "By folder" }].map((opt) => {
+                        const on = (byFolder ? "folder" : "area") === opt.id;
+                        return (
+                          <motion.button key={opt.id} whileTap={{ scale: 0.97 }} onClick={() => setFieldGroup(opt.id)} aria-pressed={on}
+                            style={{ padding: "5px 6px", borderRadius: 9, fontSize: 13, fontWeight: 600, color: on ? T.text : T.mute, background: on ? "rgba(255,255,255,0.12)" : "transparent", border: `1px solid ${on ? T.lineHi : "transparent"}` }}>
+                            {opt.label}
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {presentCategories.length > 1 && (
-                    <div style={{ display: "flex", gap: 8, overflowX: "auto", padding: "12px 0 2px", margin: "0 -24px", paddingLeft: 24, paddingRight: 24 }}>
+                    <div style={{ display: "flex", gap: 8, overflowX: "auto", padding: "8px 0 2px", margin: "0 -24px", paddingLeft: 24, paddingRight: 24 }}>
                       <Pill active={catFilter === "all"} onClick={() => setCatFilter("all")}>All</Pill>
                       {presentCategories.map((k) => (
                         <Pill key={k} tint={CATEGORIES[k].tint} active={catFilter === k} onClick={() => setCatFilter(catFilter === k ? "all" : k)}>
@@ -1524,7 +1867,7 @@ ${JSON.stringify(ctx, null, 2)}`;
                   <div style={{ display: "flex", justifyContent: "center", padding: "56px 0" }}><Spinner /></div>
                 ) : places.length === 0 ? (
                   <EmptyState icon={BookOpen} title="No entries yet" sub="Your saved places will show up here, grouped by where they are." />
-                ) : (groupedByRegion.length === 0 && unsortedPlaces.length === 0) ? (
+                ) : (fieldGroups.length === 0 && unsortedPlaces.length === 0) ? (
                   <EmptyState icon={Search} title="Nothing matches" sub={searchQuery ? `No places match "${searchQuery}".` : "No places in that category."} />
                 ) : (<>
                   {unsortedPlaces.length > 0 && (
@@ -1539,10 +1882,10 @@ ${JSON.stringify(ctx, null, 2)}`;
                       <p style={{ fontSize: 12, color: T.mute, padding: "8px 4px 0" }}>Tap one to name it. Say a few words or type.</p>
                     </div>
                   )}
-                  {groupedByRegion.map(([regionName, list]) => (
+                  {fieldGroups.map(([regionName, list]) => (
                     <div key={regionName} style={{ marginBottom: 22 }}>
                       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "0 4px 8px" }}>
-                        <span style={{ fontSize: 13, fontWeight: 600, color: T.mute, letterSpacing: "0.02em", textTransform: "uppercase" }}>{regionName}</span>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: T.mute, letterSpacing: "0.02em", textTransform: "uppercase" }}>{byFolder && regionName !== "No folder" && <Folder size={13} strokeWidth={2.4} />}{regionName}</span>
                         <span style={{ fontSize: 12, fontWeight: 600, color: T.faint }}>{list.length}</span>
                       </div>
                       <div style={{ borderRadius: 22, overflow: "hidden", ...glass() }}>
@@ -1562,6 +1905,7 @@ ${JSON.stringify(ctx, null, 2)}`;
             <div style={{ display: "flex", alignItems: "stretch", gap: 2, padding: 5, borderRadius: 999, pointerEvents: "auto", width: "100%", maxWidth: 360, ...frosted() }}>
               {[
                 { id: "home", label: "Save", icon: MapPin },
+                { id: "map", label: "Map", icon: Map },
                 { id: "ask", label: "Ask", icon: Sparkles },
                 { id: "list", label: "Field Book", icon: BookOpen }
               ].map((tab) => {
@@ -1596,6 +1940,7 @@ ${JSON.stringify(ctx, null, 2)}`;
               <p style={{ fontSize: 19, fontWeight: 700, letterSpacing: "-0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{currentUser.name}</p>
               <p style={{ fontSize: 14, color: T.sub, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{currentUser.email}</p>
             </div>
+            <IconBtn onClick={() => setShowProfile(false)} label="Close" style={{ alignSelf: "flex-start" }}><X size={15} strokeWidth={2.2} /></IconBtn>
           </div>
           <div style={{ borderRadius: 18, padding: 14, display: "flex", alignItems: "center", gap: 12, marginBottom: 14, ...glass() }}>
             <BookOpen size={18} strokeWidth={2.2} color={T.sub} />
@@ -1619,6 +1964,21 @@ ${JSON.stringify(ctx, null, 2)}`;
           </div>
           <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "0 4px 14px" }}>
             {saveMode === "quick" ? "One tap pins the spot and files it under Unsorted to name later." : "Tap, say a few words, and it's named for you."}
+          </p>
+          <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "4px 4px 8px" }}>After each save</p>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, padding: 4, borderRadius: 18, marginBottom: 6, ...glass() }}>
+            {[{ id: "none", label: "Just save" }, { id: "details", label: "Ask for details" }].map((opt) => {
+              const on = afterSave === opt.id;
+              return (
+                <motion.button key={opt.id} whileTap={{ scale: 0.97 }} onClick={() => setAfterSave(opt.id)} aria-pressed={on}
+                  style={{ padding: "11px 8px", borderRadius: 14, fontSize: 14, fontWeight: 600, color: on ? T.text : T.mute, background: on ? "rgba(255,255,255,0.12)" : "transparent", border: `1px solid ${on ? T.lineHi : "transparent"}`, transition: "background 160ms ease, color 160ms ease" }}>
+                  {opt.label}
+                </motion.button>
+              );
+            })}
+          </div>
+          <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "0 4px 14px" }}>
+            {afterSave === "details" ? "After saving, the place opens so you can add a name, folder, notes, or photo." : "Saves and gets out of your way. Add details later if you want."}
           </p>
           <motion.button whileTap={{ scale: 0.985 }} onClick={openHandsFree}
             style={{ width: "100%", textAlign: "left", borderRadius: 18, padding: 14, display: "flex", alignItems: "center", gap: 12, marginBottom: 14, ...glass() }}>
@@ -1667,23 +2027,22 @@ ${JSON.stringify(ctx, null, 2)}`;
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
                 <Pill tint={cat.tint} style={{ fontSize: 12, padding: "5px 10px" }}><span>{cat.emoji}</span>{cat.label}</Pill>
                 {sub && <Pill tint={cat.tint} style={{ fontSize: 12, padding: "5px 10px" }}><span>{sub.emoji}</span>{sub.label}</Pill>}
+                {p.folder && <Pill style={{ fontSize: 12, padding: "5px 10px" }}><Folder size={12} strokeWidth={2.2} />{p.folder}</Pill>}
                 {p.region && <span style={{ fontSize: 13, fontWeight: 500, color: T.sub, marginLeft: 4 }}>{p.region}</span>}
               </div>
-              <div style={{ borderRadius: 18, padding: "12px 14px", marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, ...glass() }}>
-                <div>
-                  <p style={{ fontSize: 11, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.04em" }}>Coordinates</p>
-                  <p style={{ fontSize: 14, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text, marginTop: 2 }}>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</p>
-                </div>
-                <div style={{ textAlign: "right", fontSize: 12, color: T.mute, lineHeight: 1.5 }}>
-                  {dist && <div style={{ color: T.sub, fontWeight: 600 }}>{dist} away</div>}
-                  <div>{timeAgo(p.createdAt)}{p.accuracy ? ` · ±${Math.round(p.accuracy)} m` : ""}</div>
-                </div>
+              <div style={{ margin: "0 2px 16px", display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, fontSize: 12, color: T.mute }}>
+                <span>{dist && <b style={{ color: T.sub, fontWeight: 600 }}>{dist} away · </b>}Saved {timeAgo(p.createdAt)}{p.accuracy ? ` · ±${Math.round(p.accuracy)} m` : ""}</span>
+                <button onClick={async () => showToast((await copyText(`${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`)) ? "Coordinates copied" : "Couldn't copy")} aria-label="Copy coordinates"
+                  style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 11, color: T.mute, flexShrink: 0, padding: "6px 0" }}>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</button>
               </div>
               <Btn variant="primary" size="lg" onClick={() => sharePlace(p)} icon={Share2} style={{ marginBottom: 8 }}>Share</Btn>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
                 <Btn variant="dark" onClick={() => openAppleMaps(p)} icon={Navigation}>Apple Maps</Btn>
                 <Btn variant="glass" onClick={() => openGoogleMaps(p)} icon={Map}>Google Maps</Btn>
               </div>
+              {screen !== "map" && (
+                <Btn variant="glass" onClick={() => { setSelectedPlace(null); setMapFilter("all"); setScreen("map"); setTimeout(() => mapRef.current?.flyTo(p.lat, p.lng, 15), 450); }} icon={MapPin} style={{ marginBottom: 8 }}>Show on my map</Btn>
+              )}
               {confirmDelete ? (
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   <Btn variant="danger" onClick={() => removePlace(p.id)} icon={Trash2}>Yes, remove</Btn>
@@ -1720,6 +2079,8 @@ ${JSON.stringify(ctx, null, 2)}`;
             <textarea className="field" value={editForm.notes} onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))} placeholder="Notes (optional)" rows={3} />
             {!editPhoto && <Btn variant="glass" onClick={() => editFileInputRef.current?.click()} icon={Camera}>Add a photo</Btn>}
           </div>
+          <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "18px 0 10px" }}>Folder</p>
+          <FolderPicker folders={folders} value={editForm.folder} onChange={(folder) => setEditForm((f) => ({ ...f, folder }))} />
           <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "18px 0 10px" }}>Category</p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {CATEGORY_ORDER.map((key) => {
@@ -1735,6 +2096,144 @@ ${JSON.stringify(ctx, null, 2)}`;
           {editForm.categoryOverride && (
             <button onClick={() => setEditForm((f) => ({ ...f, categoryOverride: null }))} style={{ fontSize: 13, fontWeight: 600, color: T.accent, marginTop: 12 }}>Reset to automatic</button>
           )}
+          <Btn variant="primary" size="lg" onClick={saveEdit} disabled={!editForm.name.trim() || editBusy} style={{ marginTop: 20 }}>{editBusy ? "Saving…" : "Save changes"}</Btn>
+        </Sheet>
+
+        {/* ---------------- PLACES STACKED ON ONE MAP SPOT ---------------- */}
+        <Sheet open={!!groupPick} onClose={() => setGroupPick(null)} z={16}>
+          {groupPick && (() => {
+            const here = groupPick.map((id) => places.find((x) => x.id === id)).filter(Boolean);
+            return (<>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+                <p style={{ fontSize: 19, fontWeight: 700, letterSpacing: "-0.02em" }}>{here.length} places here</p>
+                <IconBtn onClick={() => setGroupPick(null)} label="Close"><X size={15} strokeWidth={2.2} /></IconBtn>
+              </div>
+              <div onClick={() => setGroupPick(null)} style={{ borderRadius: 20, overflow: "hidden", ...glass() }}>
+                {here.map((pl, i) => renderPlaceRow(pl, i, !!pl.unsorted))}
+              </div>
+            </>);
+          })()}
+        </Sheet>
+
+        {/* ---------------- MORE WAYS TO ADD ---------------- */}
+        <Sheet open={addOpen} onClose={() => setAddOpen(false)} z={30} maxH="92%">
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 14 }}>
+            <h3 style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", margin: 0 }}>
+              {addMode === "link" ? "Paste a map link" : addMode === "search" ? "Search for a place" : "Add a place"}
+            </h3>
+            <IconBtn onClick={() => (addMode === "menu" ? setAddOpen(false) : (setAddMode("menu"), setAddError(""), setAddText(""), setSearchResults(null)))} label={addMode === "menu" ? "Close" : "Back"}><X size={15} strokeWidth={2.2} /></IconBtn>
+          </div>
+
+          {addMode === "menu" && (
+            <div style={{ borderRadius: 22, overflow: "hidden", ...glass() }}>
+              {[
+                { icon: ImageIcon, title: "From a photo", sub: "Uses where and when the photo was taken", go: () => addPhotoInputRef.current?.click() },
+                { icon: Link2, title: "Paste a map link", sub: "From Apple Maps or Google Maps", go: () => { setAddMode("link"); setAddText(""); setAddError(""); } },
+                { icon: Search, title: "Search a place or address", sub: "Find it by name", go: () => { setAddMode("search"); setAddText(""); setAddError(""); setSearchResults(null); } },
+                { icon: MapPin, title: "Drop a pin on the map", sub: "Pick the exact spot yourself", go: startPinDrop },
+              ].map((row, i) => (
+                <motion.button key={row.title} whileTap={{ scale: 0.99 }} onClick={row.go}
+                  style={{ width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 14, padding: "14px 14px", borderTop: i === 0 ? "none" : `1px solid ${T.line}` }}>
+                  <span style={{ width: 40, height: 40, borderRadius: 12, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: T.accentSoft, border: `1px solid ${alpha(T.accent, 0.28)}` }}><row.icon size={18} strokeWidth={2.1} color={T.accent} /></span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "block", fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em" }}>{row.title}</span>
+                    <span style={{ display: "block", fontSize: 13, color: T.sub, marginTop: 1 }}>{row.sub}</span>
+                  </span>
+                  <ChevronRight size={16} color={T.faint} />
+                </motion.button>
+              ))}
+            </div>
+          )}
+
+          {addMode === "link" && (<>
+            <p style={{ fontSize: 14, color: T.sub, lineHeight: 1.5, marginBottom: 12 }}>In Maps, open the place, tap Share, then Copy. Paste it here. Plain coordinates work too.</p>
+            <textarea className="field" rows={3} value={addText} onChange={(e) => { setAddText(e.target.value); setAddError(""); }} placeholder="https://maps.apple.com/…" aria-label="Map link" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+            {addError && <p style={{ marginTop: 10, fontSize: 14, color: T.danger, lineHeight: 1.45 }}>{addError}</p>}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.6fr", gap: 8, marginTop: 12 }}>
+              <Btn variant="glass" onClick={pasteFromClipboard} icon={Copy}>Paste</Btn>
+              <Btn variant="primary" onClick={submitLink} disabled={!addText.trim() || addBusy}>{addBusy ? "Looking…" : "Find it"}</Btn>
+            </div>
+          </>)}
+
+          {addMode === "search" && (<>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="field" type="search" value={addText} onChange={(e) => { setAddText(e.target.value); setAddError(""); }} onKeyDown={(e) => { if (e.key === "Enter") submitSearch(); }} placeholder="Griffith Observatory, or an address" aria-label="Place or address" autoFocus enterKeyHint="search" />
+              <motion.button whileTap={{ scale: 0.94 }} onClick={submitSearch} disabled={addText.trim().length < 2 || addBusy} aria-label="Search"
+                style={{ width: 52, borderRadius: 16, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", background: `linear-gradient(180deg, ${T.accent}, ${T.accentDeep})`, opacity: addText.trim().length < 2 || addBusy ? 0.45 : 1 }}>
+                {addBusy ? <Spinner size={18} color="#fff" /> : <Search size={18} strokeWidth={2.4} />}
+              </motion.button>
+            </div>
+            {addError && <p style={{ marginTop: 10, fontSize: 14, color: searchResults && !searchResults.length ? T.sub : T.danger, lineHeight: 1.45 }}>{addError}</p>}
+            {searchResults && searchResults.length > 0 && (
+              <div style={{ borderRadius: 20, overflow: "hidden", marginTop: 12, ...glass() }}>
+                {searchResults.map((r, i) => (
+                  <motion.button key={`${r.lat},${r.lng},${i}`} whileTap={{ scale: 0.99 }} onClick={() => startDraft({ lat: r.lat, lng: r.lng, name: r.name, source: "search" })}
+                    style={{ width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderTop: i === 0 ? "none" : `1px solid ${T.line}` }}>
+                    <MapPin size={17} strokeWidth={2.1} color={T.accent} style={{ flexShrink: 0 }} />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: "block", fontSize: 15, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
+                      {r.detail && <span style={{ display: "block", fontSize: 13, color: T.sub, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.detail}</span>}
+                    </span>
+                  </motion.button>
+                ))}
+              </div>
+            )}
+          </>)}
+        </Sheet>
+
+        {/* ---------------- PHOTO WITH NO LOCATION ---------------- */}
+        <Sheet open={!!photoAsk} onClose={() => setPhotoAsk(null)} z={40}>
+          {photoAsk && (<>
+            <div style={{ borderRadius: 18, overflow: "hidden", marginBottom: 14, border: `1px solid ${T.line}` }}>
+              <img src={photoAsk.photo} alt="" style={{ width: "100%", height: 150, objectFit: "cover", display: "block" }} />
+            </div>
+            <h3 style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.03em", margin: "0 0 6px" }}>This photo has no location</h3>
+            <p style={{ fontSize: 14, color: T.sub, lineHeight: 1.5, marginBottom: 16 }}>
+              Some photos don't carry where they were taken (screenshots, photos sent in messages, or ones shared with location turned off). Where should this one go?
+            </p>
+            <Btn variant="primary" size="lg" onClick={usePhotoHere} icon={LocateFixed} style={{ marginBottom: 8 }}>Use where I am now</Btn>
+            <Btn variant="glass" onClick={usePhotoOnMap} icon={MapPin} style={{ marginBottom: 8 }}>Pick the spot on the map</Btn>
+            <Btn variant="ghost" onClick={() => setPhotoAsk(null)}>Cancel</Btn>
+          </>)}
+        </Sheet>
+
+        {/* ---------------- NEW PLACE (from link, search, photo, or pin) ---------------- */}
+        <Sheet open={!!draft} onClose={() => setDraft(null)} z={40} maxH="92%">
+          {draft && (<>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+              <button onClick={() => setDraft(null)} style={{ fontSize: 16, fontWeight: 500, color: T.sub }}>Cancel</button>
+              <p style={{ fontSize: 15, fontWeight: 600 }}>New place</p>
+              <button onClick={() => saveDraft(true)} disabled={!draftForm.name.trim()} style={{ fontSize: 16, fontWeight: 700, color: T.accent, opacity: draftForm.name.trim() ? 1 : 0.4 }}>Save</button>
+            </div>
+            {draft.photo && (
+              <div style={{ borderRadius: 18, overflow: "hidden", marginBottom: 10, border: `1px solid ${T.line}` }}>
+                <img src={draft.photo} alt="" style={{ width: "100%", height: 170, objectFit: "cover", display: "block" }} />
+              </div>
+            )}
+            <div style={{ height: 120, borderRadius: 18, overflow: "hidden", marginBottom: 10, border: `1px solid ${T.line}`, position: "relative" }}>
+              <MiniMap lat={draft.lat} lng={draft.lng} />
+            </div>
+            <div style={{ borderRadius: 16, padding: "10px 14px", marginBottom: 10, display: "flex", alignItems: "center", gap: 10, ...glass() }}>
+              <MapPin size={16} strokeWidth={2.1} color={T.accent} style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <p style={{ fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text }}>{draft.lat.toFixed(5)}, {draft.lng.toFixed(5)}</p>
+                <p style={{ fontSize: 12, color: T.mute }}>
+                  {draft.fromPhoto ? `From the photo${draft.createdAt ? `, taken ${new Date(draft.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}` : ""}`
+                    : draft.source === "link" ? "From your link" : draft.source === "search" ? "From search" : draft.source === "pin" ? "Where you dropped the pin" : "Where you are now"}
+                </p>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <input className="field" type="text" value={draftForm.name} onChange={(e) => setDraftForm((f) => ({ ...f, name: e.target.value }))} placeholder="Place name" aria-label="Place name" style={{ fontSize: 17, fontWeight: 500 }} />
+              <input className="field" type="text" value={draftForm.notes} onChange={(e) => setDraftForm((f) => ({ ...f, notes: e.target.value }))} placeholder="Notes (optional)" aria-label="Notes" />
+            </div>
+            <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "18px 0 10px" }}>Folder</p>
+            <FolderPicker folders={folders} value={draftForm.folder} onChange={(folder) => setDraftForm((f) => ({ ...f, folder }))} />
+            <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 8 }}>
+              <Btn variant="primary" size="lg" onClick={() => saveDraft(true)} disabled={!draftForm.name.trim()}>Save place</Btn>
+              <Btn variant="ghost" onClick={() => saveDraft(false)}>Save without a name</Btn>
+            </div>
+          </>)}
         </Sheet>
 
         {/* ---------------- HANDS-FREE SHEET ---------------- */}
@@ -1765,7 +2264,7 @@ ${JSON.stringify(ctx, null, 2)}`;
               </p>
             )}
             <Btn variant="primary" size="lg" onClick={makeHandsFreeKey} disabled={handsFree.busy || !!handsFree.error && !online}>{handsFree.busy ? "One moment…" : handsFree.exists ? "Make a new key" : "Turn it on"}</Btn>
-            {handsFree.exists && <Btn variant="ghost" onClick={turnOffHandsFree} disabled={handsFree.busy} style={{ marginTop: 8, color: T.danger }}>Turn off hands-free</Btn>}
+            {handsFree.exists && (hfConfirm ? hfConfirmBox : <Btn variant="ghost" onClick={() => setHfConfirm("off")} disabled={handsFree.busy} style={{ marginTop: 8, color: T.danger }}>Turn off hands-free</Btn>)}
           </>)}
 
           {!handsFree.loading && !handsFree.setupNeeded && handsFree.key && (<>
@@ -1799,10 +2298,12 @@ ${JSON.stringify(ctx, null, 2)}`;
             <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "14px 4px 16px" }}>
               Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b> To describe the spot out loud, add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
             </p>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <Btn variant="glass" onClick={makeHandsFreeKey} disabled={handsFree.busy}>New key</Btn>
-              <Btn variant="danger" onClick={turnOffHandsFree} disabled={handsFree.busy}>Turn off</Btn>
-            </div>
+            {hfConfirm ? hfConfirmBox : (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <Btn variant="glass" onClick={() => setHfConfirm("new")} disabled={handsFree.busy}>New key</Btn>
+                <Btn variant="danger" onClick={() => setHfConfirm("off")} disabled={handsFree.busy}>Turn off</Btn>
+              </div>
+            )}
           </>)}
         </Sheet>
 
@@ -1820,10 +2321,15 @@ ${JSON.stringify(ctx, null, 2)}`;
         {/* Toast */}
         <AnimatePresence>
           {toast && (
-            <motion.div initial={{ opacity: 0, y: 16, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.98 }} transition={{ duration: 0.18 }}
-              style={{ position: "absolute", left: "50%", transform: "translateX(-50%)", bottom: "calc(var(--sab) + 96px)", zIndex: 60, padding: "11px 18px", borderRadius: 999, display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", ...frosted() }}>
-              <Check size={14} strokeWidth={2.6} color={T.ok} />{toast}
-            </motion.div>
+            <div style={{ position: "absolute", left: 16, right: 16, bottom: screen === "map" ? "calc(var(--sab) + 158px)" : "calc(var(--sab) + 96px)", zIndex: 60, display: "flex", justifyContent: "center", pointerEvents: "none" }}>
+              <motion.div role="status" initial={{ opacity: 0, y: 16, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.98 }} transition={{ duration: 0.18 }}
+                style={{ maxWidth: "100%", padding: "11px 18px", borderRadius: 22, display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600, lineHeight: 1.35, ...frosted() }}>
+                {/^(Couldn't|No signal|Microphone|Map isn't|Voice isn't|Nothing to paste)/.test(toast)
+                  ? <AlertCircle size={15} strokeWidth={2.4} color={T.danger} style={{ flexShrink: 0 }} />
+                  : <Check size={14} strokeWidth={2.6} color={T.ok} style={{ flexShrink: 0 }} />}
+                <span>{toast}</span>
+              </motion.div>
+            </div>
           )}
         </AnimatePresence>
       </div>
