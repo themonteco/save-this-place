@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { getSetting, setSetting, clearSetting } from './offline.js';
+import { compressImage } from './images.js';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -144,13 +145,20 @@ function rowToPlace(row) {
     unsorted: !!row.unsorted,
     source: row.source || null,
     folder: row.folder || null,
-    hasPhoto: !!row.photo,
-    photo: row.photo,
+    hasPhoto: row.has_photo ?? !!row.photo,
+    photo: row.photo || null,
+    thumb: row.thumb || null,
     createdAt: new Date(row.created_at).getTime()
   };
 }
 
+// The list leaves the full photo behind: only the small preview comes down.
+const LIST_COLUMNS = 'id,name,notes,lat,lng,accuracy,category,category_override,region,subtype,unsorted,source,folder,thumb,has_photo,created_at';
 export async function fetchPlaces() {
+  const light = await supabase.from('places').select(LIST_COLUMNS).order('created_at', { ascending: false });
+  if (!light.error) return (light.data || []).map(rowToPlace);
+  if (!missingOptionalColumn(light.error)) throw light.error;
+  // The database hasn't had the latest update yet: load everything the old way.
   const { data, error } = await supabase
     .from('places')
     .select('*')
@@ -159,9 +167,27 @@ export async function fetchPlaces() {
   return (data || []).map(rowToPlace);
 }
 
+// The full photo for one place. Returns null when it has none or the lookup fails.
+export async function getPlacePhoto(id) {
+  try {
+    const { data, error } = await supabase.from('places').select('photo').eq('id', id).maybeSingle();
+    if (error) return null;
+    return data?.photo || null;
+  } catch (e) { return null; }
+}
+
+// A small preview of a photo, for lists and the map.
+export async function thumbOf(source) {
+  try {
+    // Accepts a picked file or a photo already stored as a data URL.
+    const file = typeof source === 'string' ? await (await fetch(source)).blob() : source;
+    return await compressImage(file, 96, 0.6);
+  } catch (e) { console.log("BFDBG thumbOfErr", String(e && (e.message || e.type || e)), typeof source, String(source).slice(0,30), String(source).length); return null; }
+}
+
 // If the database is missing a newer optional column (the migration has not
 // been run yet), drop that one field and try again instead of failing the save.
-const OPTIONAL_COLUMNS = ['unsorted', 'source', 'region', 'subtype', 'folder'];
+const OPTIONAL_COLUMNS = ['unsorted', 'source', 'region', 'subtype', 'folder', 'thumb', 'has_photo'];
 function missingOptionalColumn(error) {
   const msg = String(error?.message || '');
   if (error?.code !== 'PGRST204' && error?.code !== '42703' && !/column/i.test(msg)) return null;
@@ -191,7 +217,7 @@ async function currentUserId() {
 // `id` and `createdAt` may be supplied by the app. A place saved with no signal
 // keeps its original id and time when it uploads later, and uploading the same
 // id twice is harmless: the second attempt is recognized and treated as done.
-export async function createPlace({ id, name, notes, lat, lng, accuracy, category, categoryOverride, photo, region, subtype, unsorted, source, folder, createdAt }) {
+export async function createPlace({ id, name, notes, lat, lng, accuracy, category, categoryOverride, photo, thumb, region, subtype, unsorted, source, folder, createdAt }) {
   const userId = await currentUserId();
   const payload = {
     user_id: userId,
@@ -200,6 +226,7 @@ export async function createPlace({ id, name, notes, lat, lng, accuracy, categor
     region: region || null,
     subtype: subtype || null,
     photo: photo || null,
+    thumb: thumb || null,
     unsorted: !!unsorted,
     source: source || 'app'
   };
@@ -221,7 +248,7 @@ export async function createPlace({ id, name, notes, lat, lng, accuracy, categor
   }
 }
 
-export async function updatePlace(id, { name, notes, categoryOverride, category, subtype, photo, region, unsorted, folder }) {
+export async function updatePlace(id, { name, notes, categoryOverride, category, subtype, photo, thumb, region, unsorted, folder }) {
   const patch = { updated_at: new Date().toISOString() };
   if (name !== undefined) patch.name = name;
   if (notes !== undefined) patch.notes = notes;
@@ -229,6 +256,7 @@ export async function updatePlace(id, { name, notes, categoryOverride, category,
   if (category !== undefined) patch.category = category;
   if (subtype !== undefined) patch.subtype = subtype;
   if (photo !== undefined) patch.photo = photo;
+  if (thumb !== undefined) patch.thumb = thumb;
   if (region !== undefined) patch.region = region;
   if (unsorted !== undefined) patch.unsorted = unsorted;
   if (folder !== undefined) patch.folder = folder || null;

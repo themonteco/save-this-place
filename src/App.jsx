@@ -3,7 +3,7 @@ import { motion, AnimatePresence, useIsPresent } from "framer-motion";
 import {
   MapPin, Mic, X, Trash2, Check, Navigation, Map,
   Share2, Copy, Send, Camera, Pencil, Search, Sparkles,
-  ArrowUp, BookOpen, RefreshCw, LogOut, ChevronRight, AlertCircle, Keyboard,
+  ArrowUp, BookOpen, RefreshCw, LogOut, ChevronRight, ChevronDown, AlertCircle, Keyboard,
   CloudOff, Zap, Inbox,
   Folder, Image as ImageIcon, Link2, Plus, LocateFixed, Route, Maximize2
 } from "lucide-react";
@@ -13,7 +13,7 @@ import {
   signUp as sbSignUp, signIn as sbSignIn, signOut as sbSignOut,
   getCurrentUser, onAuthChange,
   requestPasswordReset, updatePassword,
-  fetchPlaces, createPlace, updatePlace, deletePlace as sbDeletePlace,
+  fetchPlaces, createPlace, updatePlace, deletePlace as sbDeletePlace, getPlacePhoto, thumbOf,
   callAsk, reverseGeocode, describeLocation,
   getQuickKeyStatus, createQuickKey, revokeQuickKey
 } from "./lib/supabase.js";
@@ -346,7 +346,8 @@ function Thumb({ place, size = 46 }) {
   const style = { width: size, height: size, borderRadius: size * 0.3, flexShrink: 0, overflow: "hidden",
     display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.42,
     background: alpha(cat.tint, 0.14), border: `1px solid ${alpha(cat.tint, 0.28)}`, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.08)" };
-  if (place.photo) return <div style={style}><img src={place.photo} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>;
+  const pic = place.thumb || place.photo;
+  if (pic) return <div style={style}><img src={pic} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>;
   return <div style={style}>{sub ? sub.emoji : cat.emoji}</div>;
 }
 
@@ -377,6 +378,7 @@ export default function App() {
 
   const [userLocation, setUserLocation] = useState(null);
   const [selectedPlace, setSelectedPlace] = useState(null);
+  const [photoLoading, setPhotoLoading] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingPlace, setEditingPlace] = useState(null);
   const [editForm, setEditForm] = useState({ name: "", notes: "", categoryOverride: null });
@@ -384,6 +386,7 @@ export default function App() {
   const [editPhotoChanged, setEditPhotoChanged] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [hfManual, setHfManual] = useState(false);        // show the by-hand shortcut steps
   const [hfConfirm, setHfConfirm] = useState(null);      // "new" | "off" while asking "are you sure?"
   const [groupPick, setGroupPick] = useState(null);      // ids of places stacked on one map spot
   const [shareAppOpen, setShareAppOpen] = useState(false);
@@ -564,6 +567,89 @@ export default function App() {
     })();
     return () => { cancelled = true; };
   }, [currentUser?.id]);
+
+  /* ---------- Quietly make small previews for older photos (one at a time) ---------- */
+  const thumbTriedRef = useRef(new Set());
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid || placesLoading || !online) return;
+    const todo = places.filter((p) => p.hasPhoto && !p.thumb && !p.pending && !thumbTriedRef.current.has(p.id));
+    console.log("BFDBG backfill", places.length, todo.length, uid, placesLoading, online, places.map(p=>[p.name,p.hasPhoto,!!p.thumb,!!p.photo,p.pending]));
+    if (!todo.length) return;
+    let cancelled = false;
+    (async () => {
+      for (const p of todo) {
+        await sleep(300);
+        if (cancelled || userIdRef.current !== uid) break;
+        thumbTriedRef.current.add(p.id);
+        // Each save replaces the list, so check the freshest copy we know of.
+        const cur = placesRef.current.find((x) => x.id === p.id) || p;
+        if (cur.thumb) continue;
+        const photo = cur.photo || await getPlacePhoto(p.id);
+        console.log("BFDBG photo", p.name, !!photo, cancelled);
+        if (cancelled || !photo) continue;
+        const thumb = await thumbOf(photo);
+        console.log("BFDBG thumb", p.name, !!thumb, cancelled);
+        if (cancelled || !thumb) continue;
+        try {
+          await rejectAfter(updatePlace(p.id, { thumb }), 12000);
+          setPlaces((prev) => prev.map((x) => (x.id === p.id ? { ...x, thumb } : x)));
+          setSelectedPlace((c) => (c && c.id === p.id ? { ...c, thumb } : c));
+        } catch (e) {
+          if (isNetworkError(e) || e?.code === "NO_SESSION") break;
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [places.length, currentUser?.id, placesLoading, online]);
+
+  /* ---------- Load the full photo when a place is opened ---------- */
+  const detailId = selectedPlace?.id, detailNeedsPhoto = !!selectedPlace?.hasPhoto && !selectedPlace?.photo && !selectedPlace?.pending;
+  useEffect(() => {
+    if (!detailId || !detailNeedsPhoto) { setPhotoLoading(false); return; }
+    const uid = userIdRef.current;
+    let cancelled = false; setPhotoLoading(true);
+    (async () => {
+      const photo = await getPlacePhoto(detailId);
+      if (photo && userIdRef.current === uid) {
+        // Finish this item even if the sheet closes meanwhile: the list and map want it too.
+        setPlaces((prev) => prev.map((x) => (x.id === detailId ? { ...x, photo } : x)));
+        if (!cancelled) setSelectedPlace((cur) => (cur && cur.id === detailId ? { ...cur, photo } : cur));
+        // Older places have no small preview yet: make one now so lists stay fast.
+        const cur = placesRef.current.find((x) => x.id === detailId);
+        if (cur && !cur.thumb) {
+          const thumb = await thumbOf(photo);
+          if (thumb && userIdRef.current === uid) {
+            setPlaces((prev) => prev.map((x) => (x.id === detailId ? { ...x, thumb } : x)));
+            if (!cancelled) setSelectedPlace((c) => (c && c.id === detailId ? { ...c, thumb } : c));
+            updatePlace(detailId, { thumb }).catch(() => {});
+          }
+        }
+      }
+      if (!cancelled) setPhotoLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [detailId, detailNeedsPhoto]);
+
+  // Same for the edit sheet.
+  const editId = editingPlace?.id, editNeedsPhoto = !!editingPlace?.hasPhoto && !editingPlace?.photo && !editingPlace?.pending;
+  useEffect(() => {
+    if (!editId || !editNeedsPhoto) return;
+    const uid = userIdRef.current;
+    let cancelled = false;
+    (async () => {
+      const photo = await getPlacePhoto(editId);
+      if (!photo || userIdRef.current !== uid) return;
+      setPlaces((prev) => prev.map((x) => (x.id === editId ? { ...x, photo } : x)));
+      if (!cancelled) {
+        setEditingPlace((cur) => (cur && cur.id === editId ? { ...cur, photo } : cur));
+        if (!editPhotoChangedRef.current) setEditPhoto(photo);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [editId, editNeedsPhoto]);
+  const editPhotoChangedRef = useRef(false);
+  useEffect(() => { editPhotoChangedRef.current = editPhotoChanged; }, [editPhotoChanged]);
 
   /* ---------- Keep the phone copy fresh ---------- */
   useEffect(() => {
@@ -970,17 +1056,20 @@ export default function App() {
         // Still waiting to upload: change the copy on the phone.
         const patch = { name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false, autoNamed: false, folder: editForm.folder || null };
         if (editPhotoChanged) patch.photo = editPhoto;
+    if (editPhotoChanged) patch.thumb = editPhoto ? await thumbOf(editPhoto) : null;
         await updateQueued(place.id, patch);
         const updated = { ...place, ...patch };
         setPlaces((prev) => prev.map((p) => (p.id === place.id ? updated : p)));
         setEditingPlace(null); setSelectedPlace(updated); showToast("Saved");
       } else {
-        const updated = await rejectAfter(updatePlace(place.id, {
+        const patch = {
           name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false,
           folder: editForm.folder || null,
           photo: editPhotoChanged ? editPhoto : undefined
-        }), 12000);
-        const merged = { ...updated, photo: updated.photo || (editPhotoChanged ? editPhoto : place.photo) };
+        };
+        if (editPhotoChanged) patch.thumb = editPhoto ? await thumbOf(editPhoto) : null;
+        const updated = await rejectAfter(updatePlace(place.id, patch), 12000);
+        const merged = { ...updated, photo: updated.photo || (editPhotoChanged ? editPhoto : place.photo), thumb: updated.thumb || patch.thumb || (editPhotoChanged ? null : place.thumb) || null };
         setPlaces((prev) => prev.map((p) => (p.id === merged.id ? merged : p)));
         setEditingPlace(null); setSelectedPlace(merged); showToast("Saved");
       }
@@ -1092,7 +1181,7 @@ export default function App() {
     setShowProfile(false); setHandsFreeOpen(true);
     const uid = currentUser?.id;
     const localKey = uid ? getSetting(`quickKey.${uid}`, null) : null;
-    setHfConfirm(null);
+    setHfConfirm(null); setHfManual(false);
     if (!isOnline()) { setHandsFree({ loading: false, exists: !!localKey, key: localKey, setupNeeded: false, busy: false, error: localKey ? "" : "You're offline. Connect to set this up." }); return; }
     setHandsFree({ loading: true, exists: false, key: localKey, setupNeeded: false, error: "", busy: false });
     try {
@@ -1177,9 +1266,9 @@ export default function App() {
     if (!file) return;
     setAddOpen(false);
     try {
-      const [meta, photo] = await Promise.all([readPhotoMeta(file), compressImage(file)]);
-      if (meta.lat != null) startDraft({ lat: meta.lat, lng: meta.lng, photo, createdAt: meta.takenAt, source: "photo", fromPhoto: true });
-      else setPhotoAsk({ photo, takenAt: meta.takenAt });
+      const [meta, photo, thumb] = await Promise.all([readPhotoMeta(file), compressImage(file), compressImage(file, 96, 0.6)]);
+      if (meta.lat != null) startDraft({ lat: meta.lat, lng: meta.lng, photo, thumb, createdAt: meta.takenAt, source: "photo", fromPhoto: true });
+      else setPhotoAsk({ photo, thumb, takenAt: meta.takenAt });
     } catch (err) { showToast("Couldn't read that photo"); }
   };
   const usePhotoHere = async () => {
@@ -1188,11 +1277,11 @@ export default function App() {
     const loc = userLocation || await getLocationOnce();
     if (!loc) { showToast("Couldn't get your location"); setPhotoAsk(pending); return; }
     setUserLocation(loc);
-    startDraft({ lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, photo: pending.photo, source: "photo" });
+    startDraft({ lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, photo: pending.photo, thumb: pending.thumb || null, source: "photo" });
   };
   const usePhotoOnMap = () => {
     const pending = photoAsk; if (!pending) return;
-    pinExtrasRef.current = { photo: pending.photo, createdAt: pending.takenAt || null, source: "photo" };
+    pinExtrasRef.current = { photo: pending.photo, thumb: pending.thumb || null, createdAt: pending.takenAt || null, source: "photo" };
     setPhotoAsk(null); setScreen("map"); setPinDrop(true);
   };
 
@@ -1226,6 +1315,7 @@ export default function App() {
     setLocationTick((t) => t + 1);
     setSavePhase("processing"); setScreen("capturing");
     await commitSave(name || "Pinned spot", draftForm.notes, name ? null : "default", loc, d.photo || null, {
+      thumb: d.thumb || null,
       unsorted: !name, autoNamed: !name, folder: draftForm.folder, createdAt: d.createdAt || null, source: d.source, skipDetails: true
     });
   };
@@ -2004,9 +2094,10 @@ ${JSON.stringify(ctx, null, 2)}`;
             const p = selectedPlace, catKey = getCategoryKey(p), cat = CATEGORIES[catKey], sub = getSubtypeMeta(catKey, p.subtype);
             const dist = userLocation ? formatDistance(haversineMiles(userLocation.lat, userLocation.lng, p.lat, p.lng)) : null;
             return (<>
-              {p.photo && (
-                <div style={{ borderRadius: 20, overflow: "hidden", marginBottom: 16, border: `1px solid ${T.line}` }}>
-                  <img src={p.photo} alt={p.name} style={{ width: "100%", height: 210, objectFit: "cover", display: "block" }} />
+              {(p.photo || p.thumb || p.hasPhoto) && (
+                <div style={{ borderRadius: 20, overflow: "hidden", marginBottom: 16, border: `1px solid ${T.line}`, height: 210, position: "relative", background: alpha(cat.tint, 0.12) }}>
+                  {(p.photo || p.thumb) && <img src={p.photo || p.thumb} alt={p.name} style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", filter: p.photo ? "none" : "blur(14px)", transform: p.photo ? "none" : "scale(1.15)" }} />}
+                  {!p.photo && photoLoading && <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><Spinner /></div>}
                 </div>
               )}
               <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
@@ -2279,8 +2370,30 @@ ${JSON.stringify(ctx, null, 2)}`;
             ))}
             <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "4px 4px 16px" }}>Treat the key like a password. Anyone who has it can add places to your account.</p>
 
-            <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "0 4px 10px" }}>Set up the shortcut (one time)</p>
-            <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
+            <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "0 4px 10px" }}>Add it to Siri (one time)</p>
+            <ol style={{ margin: "0 0 14px", padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
+              {[
+                <>Tap <b>Copy</b> next to <b>Your key</b> above.</>,
+                <>Tap <b>Add to Siri</b> below, then <b>Add Shortcut</b>.</>,
+                <>When it asks for your key, paste it and finish.</>,
+              ].map((step, i) => (
+                <li key={i} style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+                  <span style={{ width: 24, height: 24, borderRadius: 12, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: T.accent, background: T.accentSoft, border: `1px solid ${alpha(T.accent, 0.28)}` }}>{i + 1}</span>
+                  <span style={{ fontSize: 14, lineHeight: 1.5, color: T.sub }}>{step}</span>
+                </li>
+              ))}
+            </ol>
+            <a href={`shortcuts://import-shortcut?url=${encodeURIComponent((typeof window !== "undefined" ? window.location.origin : "") + "/save-this-place.shortcut")}&name=${encodeURIComponent("Save this place")}`}
+              style={{ width: "100%", padding: "16px 20px", borderRadius: 18, fontSize: 17, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, letterSpacing: "-0.01em", textDecoration: "none", color: "#FFFFFF", background: `linear-gradient(180deg, ${T.accent} 0%, ${T.accentDeep} 100%)`, border: `1px solid ${alpha(T.accent, 0.6)}`, boxShadow: `inset 0 1px 0 rgba(255,255,255,0.35), 0 12px 30px -10px ${alpha(T.accent, 0.6)}`, marginBottom: 10 }}>
+              <Mic size={18} strokeWidth={2.2} />Add to Siri
+            </a>
+            <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "0 4px 14px" }}>
+              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b>
+            </p>
+            <button onClick={() => setHfManual((v) => !v)} aria-expanded={hfManual} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: T.sub, margin: "0 4px 12px" }}>
+              {hfManual ? <ChevronDown size={14} strokeWidth={2.4} /> : <ChevronRight size={14} strokeWidth={2.4} />}Set it up by hand instead
+            </button>
+            {hfManual && <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
               {[
                 <>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Save this place</b>.</>,
                 <>Add the action <b>Get Current Location</b>.</>,
@@ -2294,9 +2407,9 @@ ${JSON.stringify(ctx, null, 2)}`;
                   <span style={{ fontSize: 14, lineHeight: 1.5, color: T.sub }}>{step}</span>
                 </li>
               ))}
-            </ol>
+            </ol>}
             <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "14px 4px 16px" }}>
-              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b> To describe the spot out loud, add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
+              To describe the spot out loud, add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
             </p>
             {hfConfirm ? hfConfirmBox : (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
