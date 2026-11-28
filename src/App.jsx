@@ -2359,23 +2359,24 @@ ${JSON.stringify(ctx, null, 2)}`;
           </>)}
 
           {!handsFree.loading && !handsFree.setupNeeded && handsFree.key && (<>
-            {[{ label: "Address", value: handsFreeUrl, shown: handsFreeUrl.replace(/^https?:\/\//, "") }, { label: "Your key", value: handsFree.key, shown: `${handsFree.key.slice(0, 6)}••••••••${handsFree.key.slice(-4)}` }].map((row) => (
-              <div key={row.label} style={{ borderRadius: 16, padding: "10px 10px 10px 14px", marginBottom: 8, display: "flex", alignItems: "center", gap: 10, ...glass() }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <p style={{ fontSize: 11, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.04em" }}>{row.label}</p>
-                  <p style={{ fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.shown}</p>
-                </div>
-                <Pill onClick={async () => showToast((await copyText(row.value)) ? `${row.label} copied` : "Couldn't copy")}><Copy size={13} strokeWidth={2.2} />Copy</Pill>
+            <div style={{ borderRadius: 16, padding: "10px 10px 10px 14px", marginBottom: 8, display: "flex", alignItems: "center", gap: 10, ...glass() }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <p style={{ fontSize: 11, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.04em" }}>Your key</p>
+                <p style={{ fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{`${handsFree.key.slice(0, 6)}••••••••${handsFree.key.slice(-4)}`}</p>
               </div>
-            ))}
-            <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "4px 4px 16px" }}>Treat the key like a password. Anyone who has it can add places to your account.</p>
+              <Pill onClick={async () => showToast((await copyText(handsFree.key)) ? "Your key copied" : "Couldn't copy")}><Copy size={13} strokeWidth={2.2} />Copy key</Pill>
+            </div>
+            <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "0 4px 14px" }}>Treat the key like a password. Anyone who has it can add places to your account.</p>
 
-            <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "0 4px 10px" }}>Add it to Siri (one time)</p>
-            <ol style={{ margin: "0 0 14px", padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
+            <a href={`shortcuts://import-shortcut?url=${encodeURIComponent((typeof window !== "undefined" ? window.location.origin : "") + "/save-this-place.shortcut")}&name=${encodeURIComponent("Save this place")}`}
+              style={{ width: "100%", padding: "16px 20px", borderRadius: 18, fontSize: 17, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, letterSpacing: "-0.01em", textDecoration: "none", color: "#FFFFFF", background: `linear-gradient(180deg, ${T.accent} 0%, ${T.accentDeep} 100%)`, border: `1px solid ${alpha(T.accent, 0.6)}`, boxShadow: `inset 0 1px 0 rgba(255,255,255,0.35), 0 12px 30px -10px ${alpha(T.accent, 0.6)}`, marginBottom: 10 }}>
+              <Mic size={18} strokeWidth={2.2} />Add to Siri
+            </a>
+            <ol style={{ margin: "0 0 12px", padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
               {[
-                <>Tap <b>Copy</b> next to <b>Your key</b> above.</>,
-                <>Tap <b>Add to Siri</b> below, then <b>Add Shortcut</b>.</>,
-                <>When it asks for your key, paste it and finish.</>,
+                <>Tap <b>Copy key</b> above.</>,
+                <>Tap <b>Add to Siri</b>, then <b>Add Shortcut</b> in the Shortcuts app.</>,
+                <>When Shortcuts asks <b>"Paste your key"</b>, paste it and tap <b>Done</b>.</>,
               ].map((step, i) => (
                 <li key={i} style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
                   <span style={{ width: 24, height: 24, borderRadius: 12, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: T.accent, background: T.accentSoft, border: `1px solid ${alpha(T.accent, 0.28)}` }}>{i + 1}</span>
@@ -2383,17 +2384,13 @@ ${JSON.stringify(ctx, null, 2)}`;
                 </li>
               ))}
             </ol>
-            <a href={`shortcuts://import-shortcut?url=${encodeURIComponent((typeof window !== "undefined" ? window.location.origin : "") + "/save-this-place.shortcut")}&name=${encodeURIComponent("Save this place")}`}
-              style={{ width: "100%", padding: "16px 20px", borderRadius: 18, fontSize: 17, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, letterSpacing: "-0.01em", textDecoration: "none", color: "#FFFFFF", background: `linear-gradient(180deg, ${T.accent} 0%, ${T.accentDeep} 100%)`, border: `1px solid ${alpha(T.accent, 0.6)}`, boxShadow: `inset 0 1px 0 rgba(255,255,255,0.35), 0 12px 30px -10px ${alpha(T.accent, 0.6)}`, marginBottom: 10 }}>
-              <Mic size={18} strokeWidth={2.2} />Add to Siri
-            </a>
             <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "0 4px 14px" }}>
-              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b>
+              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b> To describe the spot out loud, edit the shortcut: add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
             </p>
             <button onClick={() => setHfManual((v) => !v)} aria-expanded={hfManual} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: T.sub, margin: "0 4px 12px" }}>
               {hfManual ? <ChevronDown size={14} strokeWidth={2.4} /> : <ChevronRight size={14} strokeWidth={2.4} />}Set it up by hand instead
             </button>
-            {hfManual && <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
+            {hfManual && <ol style={{ margin: "0 0 14px", padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
               {[
                 <>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Save this place</b>.</>,
                 <>Add the action <b>Get Current Location</b>.</>,
@@ -2408,16 +2405,13 @@ ${JSON.stringify(ctx, null, 2)}`;
                 </li>
               ))}
             </ol>}
-            <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "14px 4px 16px" }}>
-              To describe the spot out loud, add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
-            </p>
-            {hfConfirm ? hfConfirmBox : (
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <Btn variant="glass" onClick={() => setHfConfirm("new")} disabled={handsFree.busy}>New key</Btn>
-                <Btn variant="danger" onClick={() => setHfConfirm("off")} disabled={handsFree.busy}>Turn off</Btn>
-              </div>
-            )}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <Btn variant="glass" onClick={() => setHfConfirm("new")} disabled={handsFree.busy}>New key</Btn>
+              <Btn variant="danger" onClick={() => setHfConfirm("off")} disabled={handsFree.busy}>Turn off</Btn>
+            </div>
           </>)}
+        </Sheet>
+
         </Sheet>
 
         {/* ---------------- SHARE APP SHEET ---------------- */}
