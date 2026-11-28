@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { getSetting, setSetting, clearSetting } from './offline.js';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -39,8 +40,16 @@ export async function signIn({ email, password }) {
 }
 
 export async function signOut() {
-  const { error } = await supabase.auth.signOut();
-  if (error) throw error;
+  clearSetting('user');
+  let error = null;
+  try { ({ error } = await supabase.auth.signOut()); } catch (e) { error = e; }
+  if (error) {
+    // The server couldn't be reached (no signal), so the library kept the login.
+    // Signing out must still remove it from this phone.
+    try {
+      Object.keys(localStorage).filter((k) => /^sb-.+-auth-token/.test(k)).forEach((k) => localStorage.removeItem(k));
+    } catch (e) {}
+  }
 }
 
 // Race any promise against a timeout so a stalled call can never hang the app.
@@ -53,6 +62,22 @@ function withTimeout(promise, ms, fallback) {
   ]);
 }
 
+// The login that supabase-js keeps on this device. It stays in storage while
+// offline even when the short-lived access token has expired, and is removed
+// only on a real sign-out. Used to recognize the user with no signal.
+function storedSessionUserId() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!/^sb-.+-auth-token$/.test(key || '')) continue;
+      const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+      const id = parsed?.user?.id || parsed?.currentSession?.user?.id;
+      if (id) return id;
+    }
+  } catch (e) {}
+  return null;
+}
+
 export async function getCurrentUser() {
   // getSession reads the saved login from local storage. Wrap it in a hard
   // timeout so startup always finishes, even if the library stalls.
@@ -62,8 +87,17 @@ export async function getCurrentUser() {
     { data: { session: null } }
   );
   const user = sessionResult?.data?.session?.user;
-  if (!user) return null;
-  let name = user.email ? user.email.split('@')[0] : 'friend';
+  const cached = getSetting('user', null);
+
+  if (!user) {
+    // No usable session right now. With no signal the access token cannot be
+    // refreshed, so the library reports nobody signed in even though the login
+    // is still on the device. In that case keep the person in the app.
+    if (cached?.id && storedSessionUserId() === cached.id) return { ...cached, offline: true };
+    return null;
+  }
+
+  let name = (cached?.id === user.id && cached.name) || (user.email ? user.email.split('@')[0] : 'friend');
   // Profile name is best-effort and also time-limited; never block startup on it.
   const profileResult = await withTimeout(
     supabase.from('profiles').select('name').eq('id', user.id).maybeSingle(),
@@ -71,12 +105,9 @@ export async function getCurrentUser() {
     { data: null }
   );
   if (profileResult?.data?.name) name = profileResult.data.name;
-  return {
-    id: user.id,
-    email: user.email,
-    name,
-    createdAt: user.created_at
-  };
+  const result = { id: user.id, email: user.email, name, createdAt: user.created_at };
+  setSetting('user', result);
+  return result;
 }
 
 export function onAuthChange(cb) {
@@ -110,6 +141,8 @@ function rowToPlace(row) {
     categoryOverride: row.category_override,
     region: row.region || null,
     subtype: row.subtype || null,
+    unsorted: !!row.unsorted,
+    source: row.source || null,
     hasPhoto: !!row.photo,
     photo: row.photo,
     createdAt: new Date(row.created_at).getTime()
@@ -125,43 +158,78 @@ export async function fetchPlaces() {
   return (data || []).map(rowToPlace);
 }
 
-export async function createPlace({ name, notes, lat, lng, accuracy, category, categoryOverride, photo, region, subtype }) {
+// If the database is missing a newer optional column (the migration has not
+// been run yet), drop that one field and try again instead of failing the save.
+const OPTIONAL_COLUMNS = ['unsorted', 'source', 'region', 'subtype'];
+function missingOptionalColumn(error) {
+  const msg = String(error?.message || '');
+  if (error?.code !== 'PGRST204' && error?.code !== '42703' && !/column/i.test(msg)) return null;
+  return OPTIONAL_COLUMNS.find((c) => new RegExp(`['"\\s.]${c}['"\\s]`).test(` ${msg} `)) || null;
+}
+async function withColumnFallback(payload, run) {
+  let body = { ...payload };
+  for (let attempt = 0; attempt < OPTIONAL_COLUMNS.length + 1; attempt++) {
+    const { data, error } = await run(body);
+    if (!error) return data;
+    const col = missingOptionalColumn(error);
+    if (!col || !(col in body)) throw error;
+    delete body[col];
+  }
+  throw new Error('Could not save');
+}
+
+async function currentUserId() {
   // Read the user id from the local session (instant, never hangs) rather than
   // getUser(), which is a network round-trip that can stall on iOS PWAs.
   const { data: sessionData } = await supabase.auth.getSession();
   const userId = sessionData?.session?.user?.id;
-  if (!userId) throw new Error('Not signed in');
-  const { data, error } = await supabase
-    .from('places')
-    .insert({
-      user_id: userId,
-      name, notes: notes || '', lat, lng, accuracy,
-      category, category_override: categoryOverride || null,
-      region: region || null,
-      subtype: subtype || null,
-      photo: photo || null
-    })
-    .select()
-    .single();
-  if (error) throw error;
-  return rowToPlace(data);
+  if (!userId) { const e = new Error('Not signed in'); e.code = 'NO_SESSION'; throw e; }
+  return userId;
 }
 
-export async function updatePlace(id, { name, notes, categoryOverride, subtype, photo, region }) {
+// `id` and `createdAt` may be supplied by the app. A place saved with no signal
+// keeps its original id and time when it uploads later, and uploading the same
+// id twice is harmless: the second attempt is recognized and treated as done.
+export async function createPlace({ id, name, notes, lat, lng, accuracy, category, categoryOverride, photo, region, subtype, unsorted, source, createdAt }) {
+  const userId = await currentUserId();
+  const payload = {
+    user_id: userId,
+    name, notes: notes || '', lat, lng, accuracy: accuracy ?? null,
+    category: category || null, category_override: categoryOverride || null,
+    region: region || null,
+    subtype: subtype || null,
+    photo: photo || null,
+    unsorted: !!unsorted,
+    source: source || 'app'
+  };
+  if (id) payload.id = id;
+  if (createdAt) payload.created_at = new Date(createdAt).toISOString();
+  try {
+    const data = await withColumnFallback(payload, (body) =>
+      supabase.from('places').insert(body).select().single());
+    return rowToPlace(data);
+  } catch (error) {
+    // 23505 = this id is already saved (an earlier attempt got through).
+    if (id && error?.code === '23505') {
+      const { data, error: readError } = await supabase.from('places').select('*').eq('id', id).maybeSingle();
+      if (!readError && data) return rowToPlace(data);
+    }
+    throw error;
+  }
+}
+
+export async function updatePlace(id, { name, notes, categoryOverride, category, subtype, photo, region, unsorted }) {
   const patch = { updated_at: new Date().toISOString() };
   if (name !== undefined) patch.name = name;
   if (notes !== undefined) patch.notes = notes;
   if (categoryOverride !== undefined) patch.category_override = categoryOverride;
+  if (category !== undefined) patch.category = category;
   if (subtype !== undefined) patch.subtype = subtype;
   if (photo !== undefined) patch.photo = photo;
   if (region !== undefined) patch.region = region;
-  const { data, error } = await supabase
-    .from('places')
-    .update(patch)
-    .eq('id', id)
-    .select()
-    .single();
-  if (error) throw error;
+  if (unsorted !== undefined) patch.unsorted = unsorted;
+  const data = await withColumnFallback(patch, (body) =>
+    supabase.from('places').update(body).eq('id', id).select().single());
   return rowToPlace(data);
 }
 
@@ -171,31 +239,93 @@ export async function deletePlace(id) {
 }
 
 // ============ REVERSE GEOCODING (free, via OpenStreetMap Nominatim) ============
-export async function reverseGeocode(lat, lng) {
+// Returns { region: "California, United States", near: "Sunset Boulevard" }.
+// Either part can be null. Never throws, and gives up after a few seconds.
+export async function describeLocation(lat, lng, timeoutMs = 4000) {
+  const empty = { region: null, near: null };
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&zoom=10&accept-language=en`;
-    const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
-    if (!res.ok) return null;
+    const reqUrl = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&zoom=17&addressdetails=1&accept-language=en`;
+    const res = await fetch(reqUrl, { headers: { 'Accept': 'application/json' }, signal: controller?.signal });
+    if (!res.ok) return empty;
     const data = await res.json();
     const a = data.address || {};
     const state = a.state || a.region || a.province || a['state_district'] || null;
     const country = a.country || null;
-    if (state && country) return `${state}, ${country}`;
-    if (country) return country;
-    return null;
+    const region = state && country ? `${state}, ${country}` : (country || null);
+    const near = a.tourism || a.leisure || a.natural || a.amenity || a.shop || a.road || a.pedestrian || a.path
+      || a.neighbourhood || a.suburb || a.hamlet || a.village || a.town || a.city || a.county || null;
+    return { region, near };
   } catch (e) {
-    console.warn("reverseGeocode failed:", e);
-    return null;
+    return empty;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
+export async function reverseGeocode(lat, lng) {
+  return (await describeLocation(lat, lng)).region;
+}
+
 // ============ ASK (calls our serverless function) ============
-export async function callAsk({ system, messages, max_tokens }) {
-  const res = await fetch('/api/ask', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ system, messages, max_tokens })
-  });
-  if (!res.ok) throw new Error(`Ask failed (${res.status})`);
-  return res.json();
+export async function callAsk({ system, messages, max_tokens }, timeoutMs = 12000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch('/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ system, messages, max_tokens }),
+      signal: controller?.signal
+    });
+    if (!res.ok) throw new Error(`Ask failed (${res.status})`);
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// ============ HANDS-FREE KEY (for the Siri Shortcut) ============
+// The key is made on the device. Only its SHA-256 hash is stored in the
+// database, so the key itself cannot be read back from the server.
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function randomKey() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let bin = ''; bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function markSetupNeeded(error) {
+  const msg = String(error?.message || '');
+  if (error?.code === '42P01' || error?.code === 'PGRST205' || /quick_keys/.test(msg)) error.setupNeeded = true;
+  return error;
+}
+
+export async function getQuickKeyStatus() {
+  const userId = await currentUserId();
+  const { data, error } = await supabase.from('quick_keys').select('created_at,last_used_at').eq('user_id', userId).maybeSingle();
+  if (error) throw markSetupNeeded(error);
+  return data ? { exists: true, createdAt: data.created_at, lastUsedAt: data.last_used_at } : { exists: false };
+}
+
+// Makes a new key and replaces any older one (the older one stops working).
+export async function createQuickKey() {
+  const userId = await currentUserId();
+  const key = randomKey();
+  const key_hash = await sha256Hex(key);
+  const { error } = await supabase.from('quick_keys')
+    .upsert({ user_id: userId, key_hash, created_at: new Date().toISOString(), last_used_at: null }, { onConflict: 'user_id' });
+  if (error) throw markSetupNeeded(error);
+  return key;
+}
+
+export async function revokeQuickKey() {
+  const userId = await currentUserId();
+  const { error } = await supabase.from('quick_keys').delete().eq('user_id', userId);
+  if (error) throw markSetupNeeded(error);
 }

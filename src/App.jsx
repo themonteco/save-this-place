@@ -3,15 +3,22 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   MapPin, Mic, X, Trash2, Check, Navigation, Map,
   Share2, Copy, Send, Camera, Pencil, Search, Sparkles,
-  ArrowUp, BookOpen, RefreshCw, LogOut, ChevronRight, AlertCircle, Keyboard
+  ArrowUp, BookOpen, RefreshCw, LogOut, ChevronRight, AlertCircle, Keyboard,
+  CloudOff, Zap, Inbox
 } from "lucide-react";
 import {
   signUp as sbSignUp, signIn as sbSignIn, signOut as sbSignOut,
   getCurrentUser, onAuthChange,
   requestPasswordReset, updatePassword,
   fetchPlaces, createPlace, updatePlace, deletePlace as sbDeletePlace,
-  callAsk, reverseGeocode
+  callAsk, reverseGeocode, describeLocation,
+  getQuickKeyStatus, createQuickKey, revokeQuickKey
 } from "./lib/supabase.js";
+import {
+  loadQueue, saveQueue, loadCachedPlaces, cachePlaces,
+  getSetting, setSetting, clearSetting, isOnline, isNetworkError, newId, rejectAfter
+} from "./lib/offline.js";
+import { CATEGORIES, CATEGORY_ORDER, SUBTYPES, categorize, detectSubtype, getSubtypeMeta } from "./lib/classify.js";
 
 /* ============================================================
    DESIGN TOKENS
@@ -64,86 +71,11 @@ const frosted = (extra = {}) => ({
 /* ============================================================
    DOMAIN DATA
    ============================================================ */
-const CATEGORIES = {
-  food:    { label: "Food & Drink",    tint: "#FF8A5B", emoji: "\u{1F374}",
-    keywords: ["restaurant","cafe","coffee","eat","food","drink","bar","brunch","dinner","lunch","breakfast","bakery","pizza","taco","burger","noodles","ramen","sushi","wine","brewery","cocktail","diner","ice cream","pastry"] },
-  nature:  { label: "Trails & Nature", tint: "#5BD3A1", emoji: "\u{1F332}",
-    keywords: ["waterfall","mountain","trail","hike","beach","park","forest","lake","river","view","vista","creek","spring","canyon","valley","peak","summit","ocean","tide","meadow","wildflower","tree","swimming hole","overlook","scenic"] },
-  camping: { label: "Camping",         tint: "#E6B96B", emoji: "\u{26FA}",
-    keywords: ["camp","campsite","tent","fire","cabin","hot spring","boondock","rv","dispersed"] },
-  shop:    { label: "Shops",           tint: "#C98BFF", emoji: "\u{1F6CD}",
-    keywords: ["shop","store","market","boutique","thrift","vintage","bookstore","record"] },
-  city:    { label: "City",            tint: "#6EB9FF", emoji: "\u{1F3D9}",
-    keywords: ["plaza","bridge","downtown","rooftop","museum","gallery","club","venue","theater","mural","art"] },
-  default: { label: "Places",          tint: "#A7B0C0", emoji: "\u{1F4CD}", keywords: [] }
-};
-const CATEGORY_ORDER = ["nature","camping","food","city","shop","default"];
-
-const SUBTYPES = {
-  nature: [
-    { key: "mountain",  label: "Mountain",  emoji: "\u{1F3D4}\u{FE0F}", keywords: ["mountain","peak","summit","mt.","mt "] },
-    { key: "waterfall", label: "Waterfall", emoji: "\u{1F4A7}",         keywords: ["waterfall","falls"] },
-    { key: "lake",      label: "Lake",      emoji: "\u{1F305}",         keywords: ["lake","pond","reservoir"] },
-    { key: "river",     label: "River",     emoji: "\u{1F30A}",         keywords: ["river","creek","stream"] },
-    { key: "beach",     label: "Beach",     emoji: "\u{1F3D6}\u{FE0F}", keywords: ["beach","shore","coast"] },
-    { key: "forest",    label: "Forest",    emoji: "\u{1F332}",         keywords: ["forest","woods","grove"] },
-    { key: "trail",     label: "Trail",     emoji: "\u{1F97E}",         keywords: ["trail","hike","trailhead","path"] },
-    { key: "park",      label: "Park",      emoji: "\u{1F333}",         keywords: ["park","preserve"] }
-  ],
-  food: [
-    { key: "restaurant", label: "Restaurant", emoji: "\u{1F37D}\u{FE0F}", keywords: ["restaurant","eatery","diner"] },
-    { key: "cafe",       label: "Cafe",       emoji: "\u{2615}",         keywords: ["cafe","coffee","espresso"] },
-    { key: "bar",        label: "Bar",        emoji: "\u{1F37A}",         keywords: ["bar","pub","brewery","tavern","cocktail","wine"] },
-    { key: "bakery",     label: "Bakery",     emoji: "\u{1F950}",         keywords: ["bakery","pastry","bread"] },
-    { key: "icecream",   label: "Ice Cream",  emoji: "\u{1F366}",         keywords: ["ice cream","gelato","sorbet"] },
-    { key: "pizza",      label: "Pizza",      emoji: "\u{1F355}",         keywords: ["pizza","pizzeria"] }
-  ],
-  camping: [
-    { key: "campsite",  label: "Campsite",   emoji: "\u{26FA}",         keywords: ["camp","campsite","campground"] },
-    { key: "cabin",     label: "Cabin",      emoji: "\u{1FAB5}",        keywords: ["cabin","lodge"] },
-    { key: "hotspring", label: "Hot Spring", emoji: "\u{2668}\u{FE0F}", keywords: ["hot spring","spring"] },
-    { key: "rv",        label: "RV",         emoji: "\u{1F69A}",        keywords: ["rv","boondock"] }
-  ],
-  shop: [
-    { key: "boutique",  label: "Boutique",  emoji: "\u{1F457}", keywords: ["boutique","clothing","fashion"] },
-    { key: "thrift",    label: "Thrift",    emoji: "\u{1F9F5}", keywords: ["thrift","vintage","consignment"] },
-    { key: "bookstore", label: "Bookstore", emoji: "\u{1F4DA}", keywords: ["bookstore","books"] },
-    { key: "records",   label: "Records",   emoji: "\u{1F4BF}", keywords: ["record","vinyl","music store"] },
-    { key: "market",    label: "Market",    emoji: "\u{1F6D2}", keywords: ["market","grocery","farmer"] }
-  ],
-  city: [
-    { key: "stadium",   label: "Stadium",   emoji: "\u{1F3DF}\u{FE0F}", keywords: ["stadium","arena","ballpark"] },
-    { key: "venue",     label: "Venue",     emoji: "\u{1F3A4}",         keywords: ["venue","club","theater","concert"] },
-    { key: "museum",    label: "Museum",    emoji: "\u{1F3DB}\u{FE0F}", keywords: ["museum","gallery","exhibit"] },
-    { key: "plaza",     label: "Plaza",     emoji: "\u{26F2}",          keywords: ["plaza","square","fountain"] },
-    { key: "viewpoint", label: "Viewpoint", emoji: "\u{1F306}",         keywords: ["rooftop","viewpoint","overlook"] }
-  ]
-};
-
 const SUGGESTED_PROMPTS = ["What's near me?", "Plan a small day trip", "A good food spot", "Somewhere quiet in nature"];
 
 /* ============================================================
    HELPERS
    ============================================================ */
-function detectSubtype(text, categoryKey) {
-  const lower = (text || "").toLowerCase();
-  for (const sub of SUBTYPES[categoryKey] || []) {
-    if (sub.keywords.some((kw) => lower.includes(kw))) return sub.key;
-  }
-  return null;
-}
-function getSubtypeMeta(categoryKey, subtypeKey) {
-  if (!subtypeKey) return null;
-  return (SUBTYPES[categoryKey] || []).find((s) => s.key === subtypeKey) || null;
-}
-function categorize(text) {
-  const lower = (text || "").toLowerCase();
-  for (const [key, cat] of Object.entries(CATEGORIES)) {
-    if (key === "default") continue;
-    if (cat.keywords.some((kw) => lower.includes(kw))) return key;
-  }
-  return "default";
-}
 function getCategoryKey(p) { return p.categoryOverride || p.category || categorize(p.name); }
 function timeAgo(ts) {
   const d = Date.now() - ts, m = Math.floor(d / 60000);
@@ -309,6 +241,11 @@ function Title({ children, size = 30, style = {} }) {
   return <h1 style={{ fontSize: size, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.08, color: T.text, margin: 0, ...style }}>{children}</h1>;
 }
 
+// Field names the person has to type exactly, set in a typeface where l, I and 1 differ.
+function Mono({ children }) {
+  return <code style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "0.95em", color: T.text, background: "rgba(255,255,255,0.08)", padding: "1px 6px", borderRadius: 6 }}>{children}</code>;
+}
+
 function Grabber() {
   return <div style={{ width: 38, height: 5, borderRadius: 3, background: "rgba(255,255,255,0.22)", margin: "0 auto 18px" }} />;
 }
@@ -392,6 +329,16 @@ export default function App() {
   const [askLocationStatus, setAskLocationStatus] = useState("unknown");
   const [permissionDenied, setPermissionDenied] = useState(false);
 
+  // Save mode, offline state, hands-free setup
+  const [saveMode, setSaveModeState] = useState(() => getSetting("saveMode", "voice")); // voice | quick
+  const [online, setOnline] = useState(() => isOnline());
+  const [syncing, setSyncing] = useState(false);
+  const [savedInfo, setSavedInfo] = useState({ name: "", offline: false, unsorted: false });
+  const [editListening, setEditListening] = useState(false);
+  const [editThinking, setEditThinking] = useState(false);
+  const [handsFreeOpen, setHandsFreeOpen] = useState(false);
+  const [handsFree, setHandsFree] = useState({ loading: false, exists: false, key: null, setupNeeded: false, error: "", busy: false });
+
   const recognitionRef = useRef(null);
   const askRecognitionRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -404,6 +351,13 @@ export default function App() {
   const captureCancelledRef = useRef(false);
   const toastTimerRef = useRef(null);
   const backfillTriedRef = useRef(new Set());
+  const quickRef = useRef(false);          // true while an instant (no-voice) save is running
+  const queueRef = useRef([]);             // places saved on the phone, waiting to upload
+  const syncLockRef = useRef(false);
+  const userIdRef = useRef(null);
+  const placesRef = useRef([]);
+  const editRecognitionRef = useRef(null);
+  const editingPlaceIdRef = useRef(null);
 
   /* ---------- Auth bootstrap (with a hard timeout so the loading screen can never stick) ---------- */
   useEffect(() => {
@@ -424,28 +378,130 @@ export default function App() {
       }
       // Defer client calls out of the auth callback (avoids re-entrancy inside supabase-js).
       setTimeout(async () => {
-        if (session?.user) { try { setCurrentUser(await getCurrentUser()); } catch (e) {} }
-        else setCurrentUser(null);
+        if (event === "SIGNED_OUT") { setCurrentUser(null); return; }
+        // getCurrentUser also recognizes a login that is still on the phone but
+        // can't be refreshed right now because there is no signal.
+        try { setCurrentUser(await getCurrentUser()); } catch (e) {}
       }, 0);
     });
     return () => { clearTimeout(guard); sub?.subscription?.unsubscribe?.(); };
   }, []);
 
-  /* ---------- Load places on sign-in ---------- */
+  /* ---------- Offline queue helpers ---------- */
+  const persistQueue = () => { const uid = userIdRef.current; return uid ? saveQueue(uid, queueRef.current) : Promise.resolve(); };
+  const enqueue = async (item) => { queueRef.current = [item, ...queueRef.current.filter((q) => q.id !== item.id)]; await persistQueue(); };
+  const dequeue = async (id) => { queueRef.current = queueRef.current.filter((q) => q.id !== id); await persistQueue(); };
+  const updateQueued = async (id, patch) => { queueRef.current = queueRef.current.map((q) => (q.id === id ? { ...q, ...patch } : q)); await persistQueue(); };
+
+  useEffect(() => { placesRef.current = places; }, [places]);
+  useEffect(() => { editingPlaceIdRef.current = editingPlace?.id || null; }, [editingPlace]);
+
+  /* ---------- Upload anything that was saved without signal ---------- */
+  const syncQueue = async () => {
+    const uid = userIdRef.current;
+    if (!uid || syncLockRef.current || !queueRef.current.length || !isOnline()) return;
+    syncLockRef.current = true; setSyncing(true);
+    try {
+      // Oldest first, so places land in the order they were saved.
+      for (const item of [...queueRef.current].reverse()) {
+        if (userIdRef.current !== uid) break;
+        let toSend = item;
+        if (item.needsDescribe) {
+          const where = await describeLocation(item.lat, item.lng, 3500);
+          toSend = { ...item, region: item.region || where.region, name: item.autoNamed && where.near ? `Near ${where.near}` : item.name };
+        }
+        try {
+          const saved = await rejectAfter(createPlace(toSend), 20000);
+          await dequeue(item.id);
+          backfillTriedRef.current.add(saved.id);
+          setPlaces((prev) => prev.map((p) => (p.id === item.id ? saved : p)));
+        } catch (e) {
+          if (isNetworkError(e) || e?.code === "NO_SESSION") break; // no signal or not signed in yet: try again later
+          // The server refused it. Keep the place safe on the phone and flag it.
+          const syncError = e?.message || "Couldn't upload";
+          await updateQueued(item.id, { syncError });
+          setPlaces((prev) => prev.map((p) => (p.id === item.id ? { ...p, syncError } : p)));
+        }
+      }
+    } finally { syncLockRef.current = false; setSyncing(false); }
+  };
+
+  /* ---------- Load places on sign-in (phone copy first, then the server) ---------- */
   useEffect(() => {
-    if (!currentUser) { setPlaces([]); return; }
+    userIdRef.current = currentUser?.id || null;
+    if (!currentUser) { queueRef.current = []; setPlaces([]); return; }
+    const uid = currentUser.id;
+    let cancelled = false;
     (async () => {
       setPlacesLoading(true);
-      try { setPlaces(await fetchPlaces()); }
-      catch (e) { console.error("fetch places", e); showToast("Couldn't load places"); }
+      const startedAt = Date.now();
+      const [queue, cached] = await Promise.all([loadQueue(uid), loadCachedPlaces(uid)]);
+      if (cancelled) return;
+      queueRef.current = queue;
+      const pending = queue.map((q) => ({ ...q, pending: true }));
+      if (pending.length || cached) {
+        const pendingIds = new Set(pending.map((p) => p.id));
+        setPlaces((prev) => {
+          const fresh = prev.filter((p) => !pendingIds.has(p.id) && p.createdAt >= startedAt - 2000);
+          const known = new Set([...pendingIds, ...fresh.map((p) => p.id)]);
+          return [...fresh, ...pending, ...(cached || []).filter((p) => !known.has(p.id))];
+        });
+        setPlacesLoading(false);
+      }
+      try {
+        const server = await rejectAfter(fetchPlaces(), 15000);
+        if (cancelled) return;
+        // Anything in the queue that the server already has got through on an earlier try.
+        const serverIds = new Set(server.map((p) => p.id));
+        if (queueRef.current.some((q) => serverIds.has(q.id))) {
+          queueRef.current = queueRef.current.filter((q) => !serverIds.has(q.id));
+          await persistQueue();
+        }
+        setPlaces((prev) => {
+          const keep = prev.filter((p) => !serverIds.has(p.id) && (p.pending || p.createdAt >= startedAt - 2000));
+          return [...keep, ...server];
+        });
+        cachePlaces(uid, server);
+      } catch (e) {
+        console.error("fetch places", e);
+        if (!cancelled && !cached && !pending.length) showToast(isNetworkError(e) ? "No signal. Places will load when you're back online." : "Couldn't load places");
+      }
+      if (cancelled) return;
       setPlacesLoading(false);
+      syncQueue();
     })();
+    return () => { cancelled = true; };
   }, [currentUser?.id]);
+
+  /* ---------- Keep the phone copy fresh ---------- */
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid || placesLoading) return;
+    const t = setTimeout(() => { cachePlaces(uid, places); }, 800);
+    return () => clearTimeout(t);
+  }, [places, currentUser?.id, placesLoading]);
+
+  /* ---------- Watch the connection and retry uploads ---------- */
+  useEffect(() => {
+    const goOnline = () => { setOnline(true); syncQueue(); };
+    const goOffline = () => setOnline(false);
+    const onVisible = () => { if (document.visibilityState === "visible") { setOnline(isOnline()); syncQueue(); } };
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = setInterval(() => { if (queueRef.current.length) syncQueue(); }, 20000);
+    return () => {
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(timer);
+    };
+  }, []);
 
   /* ---------- Quietly backfill regions for older places (one request at a time, politely spaced) ---------- */
   useEffect(() => {
-    if (!currentUser) return;
-    const pending = places.filter((p) => !p.region && !backfillTriedRef.current.has(p.id));
+    if (!currentUser || !online) return;
+    const pending = places.filter((p) => !p.region && !p.pending && !backfillTriedRef.current.has(p.id));
     if (!pending.length) return;
     let cancelled = false;
     (async () => {
@@ -457,12 +513,12 @@ export default function App() {
         if (cancelled || !region) continue;
         try {
           const updated = await updatePlace(p.id, { region });
-          setPlaces((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+          setPlaces((prev) => prev.map((x) => (x.id === updated.id ? { ...updated, photo: updated.photo || x.photo } : x)));
         } catch (e) {}
       }
     })();
     return () => { cancelled = true; };
-  }, [places, currentUser?.id]);
+  }, [places, currentUser?.id, online]);
 
   const showToast = (m) => {
     setToast(m);
@@ -526,7 +582,7 @@ export default function App() {
   };
   const doSignOut = async () => {
     try { await sbSignOut(); } catch (e) {}
-    setCurrentUser(null); setShowProfile(false); setScreen("home");
+    setCurrentUser(null); setShowProfile(false); setHandsFreeOpen(false); setScreen("home");
     setSelectedPlace(null); setEditingPlace(null);
     setTranscript(""); setSavePhase("idle"); setSaveError("");
     setManualMode(false); setManualName(""); setManualNotes(""); setManualPhoto(null);
@@ -566,7 +622,7 @@ export default function App() {
     catch (e) { setManualMode(true); setSaveError("Couldn't start the microphone. Type below."); }
   };
 
-  const handleSavePress = () => {
+  const resetCapture = () => {
     setPermissionDenied(false);
     captureLocationRef.current = null; captureLocationDoneRef.current = false;
     captureTranscriptRef.current = ""; captureTranscriptDoneRef.current = false;
@@ -574,8 +630,23 @@ export default function App() {
     setTranscript(""); setSaveError(""); setGeneratedTitle("");
     setManualMode(false); setManualName(""); setManualNotes(""); setManualPhoto(null);
     setLocationTick((t) => t + 1);
+  };
+
+  // Voice save: listen for a description while GPS locks on.
+  const handleSavePress = () => {
+    resetCapture();
+    quickRef.current = false;
     setSavePhase("listening"); setScreen("capturing");
     startListening();
+    requestLocationInParallel();
+  };
+
+  // Instant save: one tap, no talking. Pins the spot and files it under Unsorted.
+  const handleQuickSave = () => {
+    resetCapture();
+    quickRef.current = true;
+    captureTranscriptDoneRef.current = true;
+    setSavePhase("processing"); setScreen("capturing");
     requestLocationInParallel();
   };
 
@@ -628,6 +699,11 @@ export default function App() {
     captureProcessedRef.current = true;
     const loc = captureLocationRef.current, text = captureTranscriptRef.current;
     if (loc?.error) { failWithLocation(loc); return; }
+    if (quickRef.current) {
+      setSavePhase("processing");
+      await commitSave("Pinned spot", "", "default", loc, null, { unsorted: true, autoNamed: true });
+      return;
+    }
     if (!text) { setSavePhase("listening"); setManualMode(true); return; }
     setSavePhase("processing");
     const result = await generateTitleFromTranscript(text, loc);
@@ -636,27 +712,77 @@ export default function App() {
     await commitSave(result.title, result.notes, result.category, loc, null);
   };
 
-  const commitSave = async (name, notes, categoryKey, loc, photo) => {
+  // After an instant save, look up the street or landmark in the background and
+  // give the pin a better name ("Near Sunset Boulevard"), unless it was renamed meanwhile.
+  const refineAutoNamed = async (place) => {
+    backfillTriedRef.current.add(place.id);
+    const where = await describeLocation(place.lat, place.lng, 5000);
+    if (!where.region && !where.near) return;
+    const current = placesRef.current.find((p) => p.id === place.id);
+    if (!current || current.pending) return;
+    const patch = {};
+    if (where.region && !current.region) patch.region = where.region;
+    if (where.near && current.name === place.name && current.unsorted) patch.name = `Near ${where.near}`;
+    if (!Object.keys(patch).length) return;
     try {
-      const finalCategory = categoryKey || categorize(name);
-      const subtype = detectSubtype(`${name} ${notes || ""}`, finalCategory);
-      const region = await Promise.race([reverseGeocode(loc.lat, loc.lng).catch(() => null), sleep(3000).then(() => null)]);
+      const updated = await updatePlace(place.id, patch);
+      setPlaces((prev) => prev.map((p) => (p.id === updated.id ? { ...updated, photo: updated.photo || p.photo } : p)));
+    } catch (e) {}
+  };
+
+  // Saves a place. With signal it goes straight to the account. Without signal
+  // (or on a connection too weak to answer in time) it is kept on the phone and
+  // uploaded later. Either way the person sees "Saved".
+  const commitSave = async (name, notes, categoryKey, loc, photo, opts = {}) => {
+    const cleanName = (name || "").trim() || "Pinned spot";
+    const cleanNotes = (notes || "").trim();
+    const finalCategory = categoryKey || categorize(`${cleanName} ${cleanNotes}`);
+    const subtype = detectSubtype(`${cleanName} ${cleanNotes}`, finalCategory);
+
+    // Instant saves skip the street lookup so nothing slows them down; it happens afterwards.
+    let region = null;
+    if (!opts.autoNamed && isOnline()) {
+      region = (await describeLocation(loc.lat, loc.lng, 3000)).region;
       if (captureCancelledRef.current) return;
-      const newPlace = await createPlace({
-        name: name.trim(), notes: (notes || "").trim(),
-        lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy,
-        category: finalCategory, categoryOverride: null,
-        photo: photo || null, region, subtype
-      });
-      if (captureCancelledRef.current) return;
-      setPlaces((prev) => [newPlace, ...prev]);
-      setScreen("saved");
-      setTimeout(() => { setScreen("home"); setSavePhase("idle"); }, 1600);
-    } catch (e) {
-      console.error("commitSave failed", e);
-      setSavePhase("failed");
-      setSaveError("Couldn't save to your account. " + (e.message || ""));
     }
+
+    const draft = {
+      id: newId(), name: cleanName, notes: cleanNotes,
+      lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy ?? null,
+      category: finalCategory, categoryOverride: null,
+      photo: photo || null, region, subtype,
+      unsorted: !!opts.unsorted, source: "app", createdAt: Date.now(),
+      autoNamed: !!opts.autoNamed
+    };
+
+    let saved = null, queued = false;
+    try {
+      if (!isOnline()) { const off = new Error("offline"); off.isTimeout = true; throw off; }
+      saved = await rejectAfter(createPlace(draft), 10000);
+    } catch (e) {
+      if (isNetworkError(e) || e?.code === "NO_SESSION") queued = true;
+      else {
+        console.error("commitSave failed", e);
+        if (captureCancelledRef.current) return;
+        setSavePhase("failed");
+        setSaveError("Couldn't save to your account. " + (e?.message || ""));
+        return;
+      }
+    }
+
+    if (queued) {
+      if (captureCancelledRef.current) return;
+      await enqueue({ ...draft, needsDescribe: !region });
+      setPlaces((prev) => [{ ...draft, pending: true }, ...prev.filter((p) => p.id !== draft.id)]);
+    } else {
+      setPlaces((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+      if (opts.autoNamed) refineAutoNamed(saved);
+    }
+    if (captureCancelledRef.current) return;
+
+    setSavedInfo({ name: (saved || draft).name, offline: queued, unsorted: draft.unsorted });
+    setScreen("saved");
+    setTimeout(() => { setScreen((cur) => (cur === "saved" ? "home" : cur)); setSavePhase("idle"); }, queued ? 2400 : 1600);
   };
 
   const stopSpeechRecognition = () => { try { recognitionRef.current?.stop(); } catch (e) {} };
@@ -705,33 +831,95 @@ export default function App() {
 
   /* ============ EDIT / DELETE / SHARE ============ */
   const openEdit = (p) => {
-    setEditForm({ name: p.name, notes: p.notes || "", categoryOverride: p.categoryOverride || null });
+    setEditForm({ name: p.autoNamed || (p.unsorted && /^(Pinned spot|Saved place)$/.test(p.name)) ? "" : p.name, notes: p.notes || "", categoryOverride: p.categoryOverride || null });
     setEditPhoto(p.photo || null); setEditPhotoChanged(false);
     setEditingPlace(p); setSelectedPlace(null); setConfirmDelete(false);
   };
+
+  // The category a place gets when the person hasn't picked one by hand.
+  // Places that were pinned without a description are re-sorted from their new name.
+  const autoCategoryFor = (place, name, notes) => {
+    if (!place) return "default";
+    if (place.unsorted || !place.category || place.category === "default") return categorize(`${name} ${notes}`);
+    return place.category;
+  };
+
   const saveEdit = async () => {
     if (!editingPlace || !editForm.name.trim() || editBusy) return;
+    stopEditDictation();
     setEditBusy(true);
+    const place = editingPlace;
+    const name = editForm.name.trim(), notes = editForm.notes.trim();
+    const category = autoCategoryFor(place, name, notes);
+    const finalCategory = editForm.categoryOverride || category;
+    const subtype = detectSubtype(`${name} ${notes}`, finalCategory);
     try {
-      const name = editForm.name.trim(), notes = editForm.notes.trim();
-      const finalCategory = editForm.categoryOverride || editingPlace.category || categorize(name);
-      const subtype = detectSubtype(`${name} ${notes}`, finalCategory);
-      const updated = await updatePlace(editingPlace.id, {
-        name, notes, categoryOverride: editForm.categoryOverride, subtype,
-        photo: editPhotoChanged ? editPhoto : undefined
-      });
-      setPlaces((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      setEditingPlace(null); setSelectedPlace(updated); showToast("Saved");
-    } catch (e) { showToast("Couldn't save changes"); }
+      if (place.pending) {
+        // Still waiting to upload: change the copy on the phone.
+        const patch = { name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false, autoNamed: false };
+        if (editPhotoChanged) patch.photo = editPhoto;
+        await updateQueued(place.id, patch);
+        const updated = { ...place, ...patch };
+        setPlaces((prev) => prev.map((p) => (p.id === place.id ? updated : p)));
+        setEditingPlace(null); setSelectedPlace(updated); showToast("Saved");
+      } else {
+        const updated = await rejectAfter(updatePlace(place.id, {
+          name, notes, category, categoryOverride: editForm.categoryOverride, subtype, unsorted: false,
+          photo: editPhotoChanged ? editPhoto : undefined
+        }), 12000);
+        const merged = { ...updated, photo: updated.photo || (editPhotoChanged ? editPhoto : place.photo) };
+        setPlaces((prev) => prev.map((p) => (p.id === merged.id ? merged : p)));
+        setEditingPlace(null); setSelectedPlace(merged); showToast("Saved");
+      }
+    } catch (e) {
+      showToast(isNetworkError(e) ? "No signal. Try again when you're online." : "Couldn't save changes");
+    }
     setEditBusy(false);
   };
-  const cancelEdit = () => { const c = editingPlace; setEditingPlace(null); if (c) setSelectedPlace(c); };
+  const cancelEdit = () => { stopEditDictation(); const c = editingPlace; setEditingPlace(null); if (c) setSelectedPlace(placesRef.current.find((p) => p.id === c.id) || null); };
   const removePlace = async (id) => {
+    const place = placesRef.current.find((p) => p.id === id);
     try {
-      await sbDeletePlace(id);
+      if (place?.pending) await dequeue(id);
+      else await rejectAfter(sbDeletePlace(id), 12000);
       setPlaces((prev) => prev.filter((p) => p.id !== id));
       setSelectedPlace(null); setConfirmDelete(false); showToast("Removed");
-    } catch (e) { showToast("Couldn't remove"); }
+    } catch (e) {
+      showToast(isNetworkError(e) ? "No signal. Try again when you're online." : "Couldn't remove");
+    }
+  };
+
+  // In the edit sheet: say a few words and the name, notes, and category fill in.
+  const stopEditDictation = () => { try { editRecognitionRef.current?.stop(); } catch (e) {} setEditListening(false); };
+  const startEditDictation = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { showToast("Voice isn't available here. Type it instead."); return; }
+    try {
+      const rec = new SR();
+      rec.continuous = false; rec.interimResults = true; rec.lang = "en-US";
+      let finalText = "", last = "";
+      rec.onresult = (e) => {
+        let interim = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const t = e.results[i][0].transcript;
+          if (e.results[i].isFinal) finalText += t; else interim += t;
+        }
+        last = (finalText + interim).trim();
+      };
+      rec.onerror = (ev) => { setEditListening(false); if (ev.error === "not-allowed" || ev.error === "service-not-allowed") showToast("Microphone access is off"); };
+      rec.onend = async () => {
+        setEditListening(false);
+        const said = (finalText || last).trim();
+        if (!said) return;
+        setEditThinking(true);
+        const place = placesRef.current.find((p) => p.id === editingPlaceIdRef.current);
+        const result = await generateTitleFromTranscript(said, place || null);
+        setEditThinking(false);
+        if (!editingPlaceIdRef.current) return;
+        setEditForm((f) => ({ ...f, name: result.title || f.name, notes: f.notes || result.notes || "" }));
+      };
+      rec.start(); editRecognitionRef.current = rec; setEditListening(true);
+    } catch (e) { setEditListening(false); showToast("Couldn't start the microphone"); }
   };
 
   const handlePhotoPick = async (e, target) => {
@@ -781,6 +969,50 @@ export default function App() {
       catch (e) { if (e.name === "AbortError") return; }
     }
     showToast((await copyText(text)) ? "Route copied" : "Couldn't copy");
+  };
+
+  /* ============ SAVE MODE + HANDS-FREE ============ */
+  const setSaveMode = (mode) => { setSaveModeState(mode); setSetting("saveMode", mode); };
+
+  const handsFreeUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/api/quick-save?format=text`;
+  const openHandsFree = async () => {
+    setShowProfile(false); setHandsFreeOpen(true);
+    const uid = currentUser?.id;
+    const localKey = uid ? getSetting(`quickKey.${uid}`, null) : null;
+    setHandsFree({ loading: true, exists: false, key: localKey, setupNeeded: false, error: "", busy: false });
+    try {
+      const status = await rejectAfter(getQuickKeyStatus(), 10000);
+      // A key saved on this phone is only good if the account still has one.
+      if (!status.exists && uid) clearSetting(`quickKey.${uid}`);
+      setHandsFree({ loading: false, exists: status.exists, key: status.exists ? localKey : null, setupNeeded: false, error: "", busy: false });
+    } catch (e) {
+      setHandsFree({ loading: false, exists: false, key: localKey, setupNeeded: !!e?.setupNeeded, busy: false,
+        error: e?.setupNeeded ? "" : (isNetworkError(e) || e?.code === "NO_SESSION" ? "You're offline. Connect to set this up." : "Couldn't check hands-free saving. Try again.") });
+    }
+  };
+  const makeHandsFreeKey = async () => {
+    const uid = currentUser?.id; if (!uid) return;
+    setHandsFree((h) => ({ ...h, busy: true, error: "" }));
+    try {
+      const key = await rejectAfter(createQuickKey(), 12000);
+      setSetting(`quickKey.${uid}`, key);
+      setHandsFree({ loading: false, exists: true, key, setupNeeded: false, error: "", busy: false });
+    } catch (e) {
+      setHandsFree((h) => ({ ...h, busy: false, setupNeeded: !!e?.setupNeeded,
+        error: e?.setupNeeded ? "" : (isNetworkError(e) ? "No signal. Try again when you're online." : "Couldn't turn it on. Try again.") }));
+    }
+  };
+  const turnOffHandsFree = async () => {
+    const uid = currentUser?.id; if (!uid) return;
+    setHandsFree((h) => ({ ...h, busy: true, error: "" }));
+    try {
+      await rejectAfter(revokeQuickKey(), 12000);
+      clearSetting(`quickKey.${uid}`);
+      setHandsFree({ loading: false, exists: false, key: null, setupNeeded: false, error: "", busy: false });
+      showToast("Hands-free turned off");
+    } catch (e) {
+      setHandsFree((h) => ({ ...h, busy: false, error: isNetworkError(e) ? "No signal. Try again when you're online." : "Couldn't turn it off. Try again." }));
+    }
   };
 
   /* ============ ASK ============ */
@@ -882,9 +1114,13 @@ ${JSON.stringify(ctx, null, 2)}`;
       return p.name.toLowerCase().includes(q) || (p.notes || "").toLowerCase().includes(q) || (p.region || "").toLowerCase().includes(q);
     });
   }, [places, searchQuery, catFilter]);
+  const unsortedPlaces = useMemo(() => filteredPlaces.filter((p) => p.unsorted), [filteredPlaces]);
+  const unsortedCount = useMemo(() => places.filter((p) => p.unsorted).length, [places]);
+  const pendingCount = useMemo(() => places.filter((p) => p.pending).length, [places]);
   const groupedByRegion = useMemo(() => {
     const byRegion = {};
     for (const p of filteredPlaces) {
+      if (p.unsorted) continue;
       const r = p.region || "Other places";
       (byRegion[r] = byRegion[r] || []).push(p);
     }
@@ -898,6 +1134,41 @@ ${JSON.stringify(ctx, null, 2)}`;
       return ca !== cb ? ca - cb : b.createdAt - a.createdAt;
     })]);
   }, [filteredPlaces]);
+
+  // One row in the Field Book. Unsorted rows open straight into naming.
+  const renderPlaceRow = (place, i, isUnsorted) => {
+    const cat = CATEGORIES[getCategoryKey(place)];
+    const sub = getSubtypeMeta(getCategoryKey(place), place.subtype);
+    return (
+      <div key={place.id} style={{ display: "flex", alignItems: "center", borderTop: i === 0 ? "none" : `1px solid ${T.line}` }}>
+        <motion.button whileTap={{ scale: 0.99 }} onClick={() => { if (isUnsorted) openEdit(place); else { setSelectedPlace(place); setConfirmDelete(false); } }}
+          style={{ flex: 1, minWidth: 0, textAlign: "left", display: "flex", alignItems: "center", gap: 12, padding: "11px 10px 11px 12px" }}>
+          <Thumb place={place} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <p style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{place.name}</p>
+            <p style={{ fontSize: 13, color: T.sub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {place.pending ? (
+                <span style={{ color: place.syncError ? T.danger : T.accent, fontWeight: 600 }}>{place.syncError ? "Couldn't upload" : "On your phone, waiting for signal"}</span>
+              ) : isUnsorted ? (
+                <span style={{ color: T.accent, fontWeight: 600 }}>Needs a name</span>
+              ) : (
+                <span style={{ color: cat.tint, fontWeight: 600 }}>{sub ? sub.label : cat.label}</span>
+              )}
+              <span style={{ color: T.faint }}> · </span>{timeAgo(place.createdAt)}
+              {place.notes && <><span style={{ color: T.faint }}> · </span>{place.notes}</>}
+            </p>
+          </div>
+        </motion.button>
+        {isUnsorted ? (
+          <ChevronRight size={16} color={T.faint} style={{ marginRight: 14, flexShrink: 0 }} />
+        ) : (
+          <IconBtn onClick={(e) => { e.stopPropagation(); sharePlace(place); }} label="Share place" size={34} style={{ marginRight: 10, background: "transparent", border: "none", boxShadow: "none" }}>
+            <Send size={15} strokeWidth={2.2} color={T.sub} />
+          </IconBtn>
+        )}
+      </div>
+    );
+  };
 
   const showTabBar = ["home", "list", "ask"].includes(screen);
   const locDone = captureLocationDoneRef.current, locErr = captureLocationRef.current?.error;
@@ -986,9 +1257,17 @@ ${JSON.stringify(ctx, null, 2)}`;
           padding: "calc(var(--sat) + 14px) 20px 10px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
             <LogoMark size={26} />
-            <span style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.02em", color: T.text, opacity: 0.92 }}>Save This Place</span>
+            {/* The wordmark steps aside when the connection status needs the room. */}
+            {(online && pendingCount === 0) && <span style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.02em", color: T.text, opacity: 0.92, whiteSpace: "nowrap" }}>Save This Place</span>}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {(!online || pendingCount > 0) && (
+              <Pill onClick={() => { if (online) syncQueue(); else showToast(pendingCount ? `${pendingCount} saved on your phone. Uploads when you're online.` : "You're offline. Saving still works."); }}
+                tint={online ? T.accent : undefined} style={{ fontSize: 12, padding: "6px 10px" }}>
+                {online ? <RefreshCw size={12} strokeWidth={2.4} style={syncing ? { animation: "stp-spin 0.9s linear infinite" } : undefined} /> : <CloudOff size={12} strokeWidth={2.4} />}
+                {online ? `${pendingCount} uploading` : (pendingCount ? `Offline · ${pendingCount} waiting` : "Offline")}
+              </Pill>
+            )}
             <IconBtn onClick={() => setShareAppOpen(true)} label="Share app"><Share2 size={15} strokeWidth={2.2} /></IconBtn>
             <motion.button whileTap={{ scale: 0.9 }} onClick={() => setShowProfile(true)} aria-label="Profile"
               style={{ width: 34, height: 34, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: "#fff",
@@ -1007,10 +1286,19 @@ ${JSON.stringify(ctx, null, 2)}`;
               <p style={{ fontSize: 17, color: T.sub, marginTop: 6 }}>Where are you right now?</p>
 
               <div style={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <SaveOrb onClick={handleSavePress} />
+                <SaveOrb onClick={saveMode === "quick" ? handleQuickSave : handleSavePress} />
               </div>
 
-              <p style={{ textAlign: "center", fontSize: 13, color: T.mute, paddingBottom: 110 }}>Tap, then describe the spot. I'll name it for you.</p>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, paddingBottom: 106 }}>
+                <p style={{ textAlign: "center", fontSize: 13, color: T.mute }}>
+                  {saveMode === "quick" ? "One tap pins this spot. Name it later." : "Tap, then describe the spot. I'll name it for you."}
+                </p>
+                {saveMode === "quick" ? (
+                  <Pill onClick={handleSavePress} style={{ padding: "9px 14px" }}><Mic size={14} strokeWidth={2.2} />Describe it instead</Pill>
+                ) : (
+                  <Pill onClick={handleQuickSave} style={{ padding: "9px 14px" }}><Zap size={14} strokeWidth={2.2} />Instant save, no talking</Pill>
+                )}
+              </div>
             </motion.div>
           )}
 
@@ -1049,7 +1337,7 @@ ${JSON.stringify(ctx, null, 2)}`;
               {savePhase === "processing" && (
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
                   <Spinner size={34} />
-                  <h2 style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", marginTop: 24, marginBottom: 6 }}>{locDone ? "Naming it" : "Finding your location"}</h2>
+                  <h2 style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", marginTop: 24, marginBottom: 6 }}>{locDone ? (quickRef.current ? "Saving" : "Naming it") : "Finding your location"}</h2>
                   <p style={{ fontSize: 15, color: T.sub }}>{locDone ? "Just a second." : "Hold tight while GPS settles."}</p>
                   {transcript && <p style={{ marginTop: 20, padding: "10px 14px", borderRadius: 14, fontSize: 14, color: T.sub, fontStyle: "italic", ...glass() }}>"{transcript}"</p>}
                 </div>
@@ -1109,7 +1397,12 @@ ${JSON.stringify(ctx, null, 2)}`;
                 <Check size={48} strokeWidth={2.6} color="#fff" />
               </motion.div>
               <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, marginTop: 24, textTransform: "uppercase", letterSpacing: "0.04em" }}>Saved</p>
-              <p style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.2, marginTop: 6 }}>{generatedTitle || manualName || "Pinned"}</p>
+              <p style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.2, marginTop: 6 }}>{savedInfo.name || "Pinned"}</p>
+              {(savedInfo.offline || savedInfo.unsorted) && (
+                <p style={{ fontSize: 14, color: T.sub, lineHeight: 1.45, marginTop: 10, maxWidth: 280 }}>
+                  {savedInfo.offline ? "No signal, so it's saved on your phone. It uploads by itself when you're back online." : "It's in Unsorted. Name it whenever you like."}
+                </p>
+              )}
             </motion.div>
           )}
 
@@ -1231,43 +1524,33 @@ ${JSON.stringify(ctx, null, 2)}`;
                   <div style={{ display: "flex", justifyContent: "center", padding: "56px 0" }}><Spinner /></div>
                 ) : places.length === 0 ? (
                   <EmptyState icon={BookOpen} title="No entries yet" sub="Your saved places will show up here, grouped by where they are." />
-                ) : groupedByRegion.length === 0 ? (
+                ) : (groupedByRegion.length === 0 && unsortedPlaces.length === 0) ? (
                   <EmptyState icon={Search} title="Nothing matches" sub={searchQuery ? `No places match "${searchQuery}".` : "No places in that category."} />
-                ) : (
-                  groupedByRegion.map(([regionName, list]) => (
+                ) : (<>
+                  {unsortedPlaces.length > 0 && (
+                    <div style={{ marginBottom: 22 }}>
+                      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "0 4px 8px" }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: T.accent, letterSpacing: "0.02em", textTransform: "uppercase" }}><Inbox size={13} strokeWidth={2.4} />Unsorted</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: T.faint }}>{unsortedPlaces.length}</span>
+                      </div>
+                      <div style={{ borderRadius: 22, overflow: "hidden", ...glass({ border: `1px solid ${alpha(T.accent, 0.28)}` }) }}>
+                        {unsortedPlaces.map((place, i) => renderPlaceRow(place, i, true))}
+                      </div>
+                      <p style={{ fontSize: 12, color: T.mute, padding: "8px 4px 0" }}>Tap one to name it. Say a few words or type.</p>
+                    </div>
+                  )}
+                  {groupedByRegion.map(([regionName, list]) => (
                     <div key={regionName} style={{ marginBottom: 22 }}>
                       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "0 4px 8px" }}>
                         <span style={{ fontSize: 13, fontWeight: 600, color: T.mute, letterSpacing: "0.02em", textTransform: "uppercase" }}>{regionName}</span>
                         <span style={{ fontSize: 12, fontWeight: 600, color: T.faint }}>{list.length}</span>
                       </div>
                       <div style={{ borderRadius: 22, overflow: "hidden", ...glass() }}>
-                        {list.map((place, i) => {
-                          const cat = CATEGORIES[getCategoryKey(place)];
-                          const sub = getSubtypeMeta(getCategoryKey(place), place.subtype);
-                          return (
-                            <div key={place.id} style={{ display: "flex", alignItems: "center", borderTop: i === 0 ? "none" : `1px solid ${T.line}` }}>
-                              <motion.button whileTap={{ scale: 0.99 }} onClick={() => { setSelectedPlace(place); setConfirmDelete(false); }}
-                                style={{ flex: 1, minWidth: 0, textAlign: "left", display: "flex", alignItems: "center", gap: 12, padding: "11px 10px 11px 12px" }}>
-                                <Thumb place={place} />
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <p style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{place.name}</p>
-                                  <p style={{ fontSize: 13, color: T.sub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                    <span style={{ color: cat.tint, fontWeight: 600 }}>{sub ? sub.label : cat.label}</span>
-                                    <span style={{ color: T.faint }}> · </span>{timeAgo(place.createdAt)}
-                                    {place.notes && <><span style={{ color: T.faint }}> · </span>{place.notes}</>}
-                                  </p>
-                                </div>
-                              </motion.button>
-                              <IconBtn onClick={(e) => { e.stopPropagation(); sharePlace(place); }} label="Share place" size={34} style={{ marginRight: 10, background: "transparent", border: "none", boxShadow: "none" }}>
-                                <Send size={15} strokeWidth={2.2} color={T.sub} />
-                              </IconBtn>
-                            </div>
-                          );
-                        })}
+                        {list.map((place, i) => renderPlaceRow(place, i, false))}
                       </div>
                     </div>
-                  ))
-                )}
+                  ))}
+                </>)}
               </div>
             </motion.div>
           )}
@@ -1288,7 +1571,12 @@ ${JSON.stringify(ctx, null, 2)}`;
                     style={{ flex: 1, position: "relative", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3, padding: "9px 0 8px", borderRadius: 999,
                       color: active ? T.text : T.mute, transition: "color 160ms ease" }}>
                     {active && <motion.div layoutId="tab-pill" style={{ position: "absolute", inset: 0, borderRadius: 999, background: "rgba(255,255,255,0.10)", border: `1px solid ${T.line}`, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12)" }} transition={{ type: "spring", stiffness: 420, damping: 36 }} />}
-                    <Icon size={19} strokeWidth={active ? 2.4 : 2} color={active ? T.accent : "currentColor"} style={{ position: "relative" }} />
+                    <span style={{ position: "relative", display: "flex" }}>
+                      <Icon size={19} strokeWidth={active ? 2.4 : 2} color={active ? T.accent : "currentColor"} />
+                      {tab.id === "list" && unsortedCount > 0 && (
+                        <span aria-label={`${unsortedCount} unsorted`} style={{ position: "absolute", top: -5, right: -11, minWidth: 16, height: 16, padding: "0 4px", borderRadius: 8, background: T.accent, color: "#fff", fontSize: 10, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1 }}>{unsortedCount > 99 ? "99+" : unsortedCount}</span>
+                      )}
+                    </span>
                     <span style={{ position: "relative", fontSize: 11, fontWeight: 600, letterSpacing: "0.01em" }}>{tab.label}</span>
                   </motion.button>
                 );
@@ -1316,6 +1604,36 @@ ${JSON.stringify(ctx, null, 2)}`;
               <p style={{ fontSize: 12, color: T.mute }}>Member since {new Date(currentUser.createdAt).toLocaleDateString(undefined, { month: "short", year: "numeric" })}</p>
             </div>
           </div>
+          <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "4px 4px 8px" }}>Main button</p>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, padding: 4, borderRadius: 18, marginBottom: 6, ...glass() }}>
+            {[{ id: "voice", label: "Describe it", icon: Mic }, { id: "quick", label: "Instant save", icon: Zap }].map((opt) => {
+              const on = saveMode === opt.id; const Icon = opt.icon;
+              return (
+                <motion.button key={opt.id} whileTap={{ scale: 0.97 }} onClick={() => setSaveMode(opt.id)} aria-pressed={on}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "11px 8px", borderRadius: 14, fontSize: 14, fontWeight: 600,
+                    color: on ? T.text : T.mute, background: on ? "rgba(255,255,255,0.12)" : "transparent", border: `1px solid ${on ? T.lineHi : "transparent"}`, transition: "background 160ms ease, color 160ms ease" }}>
+                  <Icon size={15} strokeWidth={2.2} color={on ? T.accent : "currentColor"} />{opt.label}
+                </motion.button>
+              );
+            })}
+          </div>
+          <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "0 4px 14px" }}>
+            {saveMode === "quick" ? "One tap pins the spot and files it under Unsorted to name later." : "Tap, say a few words, and it's named for you."}
+          </p>
+          <motion.button whileTap={{ scale: 0.985 }} onClick={openHandsFree}
+            style={{ width: "100%", textAlign: "left", borderRadius: 18, padding: 14, display: "flex", alignItems: "center", gap: 12, marginBottom: 14, ...glass() }}>
+            <Mic size={18} strokeWidth={2.2} color={T.accent} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p style={{ fontSize: 15, fontWeight: 600 }}>Hands-free saving</p>
+              <p style={{ fontSize: 12, color: T.mute }}>"Hey Siri, save this place." Works while driving.</p>
+            </div>
+            <ChevronRight size={16} color={T.faint} />
+          </motion.button>
+          {pendingCount > 0 && (
+            <p style={{ fontSize: 12, color: T.accent, textAlign: "center", marginBottom: 12, lineHeight: 1.5 }}>
+              {pendingCount} {pendingCount === 1 ? "place is" : "places are"} still on this phone waiting to upload. Signing out keeps them here until you sign back in.
+            </p>
+          )}
           <Btn variant="danger" onClick={doSignOut} icon={LogOut}>Sign out</Btn>
           <p style={{ fontSize: 12, color: T.mute, textAlign: "center", marginTop: 14, lineHeight: 1.5 }}>Your places sync to every device you sign in on.</p>
         </Sheet>
@@ -1339,6 +1657,13 @@ ${JSON.stringify(ctx, null, 2)}`;
                 </div>
               </div>
               {p.notes && <p style={{ fontSize: 15, lineHeight: 1.5, color: T.sub, marginBottom: 14 }}>{p.notes}</p>}
+              {p.pending && (
+                <div style={{ borderRadius: 16, padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", gap: 10, fontSize: 13, lineHeight: 1.4, color: p.syncError ? T.danger : T.text, background: p.syncError ? T.dangerSoft : T.accentSoft, border: `1px solid ${alpha(p.syncError ? T.danger : T.accent, 0.28)}` }}>
+                  <CloudOff size={15} strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                  <span>{p.syncError ? `Saved on your phone, but the upload was refused: ${p.syncError}` : "Saved on your phone. It uploads by itself when you have signal."}</span>
+                </div>
+              )}
+              {p.unsorted && <Btn variant="dark" onClick={() => openEdit(p)} icon={Pencil} style={{ marginBottom: 14 }}>Name this place</Btn>}
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
                 <Pill tint={cat.tint} style={{ fontSize: 12, padding: "5px 10px" }}><span>{cat.emoji}</span>{cat.label}</Pill>
                 {sub && <Pill tint={cat.tint} style={{ fontSize: 12, padding: "5px 10px" }}><span>{sub.emoji}</span>{sub.label}</Pill>}
@@ -1375,7 +1700,7 @@ ${JSON.stringify(ctx, null, 2)}`;
         <Sheet open={!!editingPlace} onClose={cancelEdit} z={40} maxH="92%">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
             <button onClick={cancelEdit} style={{ fontSize: 16, fontWeight: 500, color: T.sub }}>Cancel</button>
-            <p style={{ fontSize: 15, fontWeight: 600 }}>Edit</p>
+            <p style={{ fontSize: 15, fontWeight: 600 }}>{editingPlace?.unsorted ? "Name this place" : "Edit"}</p>
             <button onClick={saveEdit} disabled={!editForm.name.trim() || editBusy} style={{ fontSize: 16, fontWeight: 700, color: T.accent, opacity: editForm.name.trim() && !editBusy ? 1 : 0.4 }}>{editBusy ? "Saving…" : "Save"}</button>
           </div>
           {editPhoto && (
@@ -1388,6 +1713,9 @@ ${JSON.stringify(ctx, null, 2)}`;
             </div>
           )}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <Btn variant={editListening ? "primary" : "glass"} onClick={editListening ? stopEditDictation : startEditDictation} disabled={editThinking} icon={Mic}>
+              {editThinking ? "Naming it…" : editListening ? "Listening. Tap when done" : "Say what this place is"}
+            </Btn>
             <input className="field" type="text" value={editForm.name} onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))} placeholder="Place name" style={{ fontSize: 17, fontWeight: 500 }} />
             <textarea className="field" value={editForm.notes} onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))} placeholder="Notes (optional)" rows={3} />
             {!editPhoto && <Btn variant="glass" onClick={() => editFileInputRef.current?.click()} icon={Camera}>Add a photo</Btn>}
@@ -1396,7 +1724,7 @@ ${JSON.stringify(ctx, null, 2)}`;
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {CATEGORY_ORDER.map((key) => {
               const cat = CATEGORIES[key];
-              const isActive = (editForm.categoryOverride || editingPlace?.category || categorize(editForm.name)) === key;
+              const isActive = (editForm.categoryOverride || autoCategoryFor(editingPlace, editForm.name, editForm.notes)) === key;
               return (
                 <Pill key={key} tint={cat.tint} active={isActive} onClick={() => setEditForm((f) => ({ ...f, categoryOverride: f.categoryOverride === key ? null : key }))}>
                   <span>{cat.emoji}</span>{cat.label}
@@ -1407,6 +1735,75 @@ ${JSON.stringify(ctx, null, 2)}`;
           {editForm.categoryOverride && (
             <button onClick={() => setEditForm((f) => ({ ...f, categoryOverride: null }))} style={{ fontSize: 13, fontWeight: 600, color: T.accent, marginTop: 12 }}>Reset to automatic</button>
           )}
+        </Sheet>
+
+        {/* ---------------- HANDS-FREE SHEET ---------------- */}
+        <Sheet open={handsFreeOpen} onClose={() => setHandsFreeOpen(false)} z={40} maxH="92%">
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
+            <h3 style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.03em", margin: 0 }}>Hands-free saving</h3>
+            <IconBtn onClick={() => setHandsFreeOpen(false)} label="Close"><X size={15} strokeWidth={2.2} /></IconBtn>
+          </div>
+          <p style={{ fontSize: 15, color: T.sub, lineHeight: 1.5, marginBottom: 18 }}>
+            Say "Hey Siri, save this place" and your spot is saved without touching the phone. It also works from CarPlay, the Action Button, or a tap on the back of your iPhone.
+          </p>
+
+          {handsFree.loading && <div style={{ display: "flex", justifyContent: "center", padding: "28px 0" }}><Spinner /></div>}
+
+          {!handsFree.loading && handsFree.setupNeeded && (
+            <div style={{ borderRadius: 16, padding: "12px 14px", fontSize: 14, lineHeight: 1.45, color: T.text, background: T.accentSoft, border: `1px solid ${alpha(T.accent, 0.28)}` }}>
+              Hands-free saving isn't switched on for this app yet. It needs a one-time update on the server.
+            </div>
+          )}
+          {!handsFree.loading && handsFree.error && (
+            <div style={{ borderRadius: 16, padding: "12px 14px", marginBottom: 12, fontSize: 14, lineHeight: 1.45, color: T.danger, background: T.dangerSoft, border: `1px solid ${alpha(T.danger, 0.25)}` }}>{handsFree.error}</div>
+          )}
+
+          {!handsFree.loading && !handsFree.setupNeeded && !handsFree.key && (<>
+            {handsFree.exists && (
+              <p style={{ fontSize: 14, color: T.sub, lineHeight: 1.5, marginBottom: 12 }}>
+                Hands-free is on for your account, but its key isn't on this phone. Making a new key sets this phone up. A shortcut made with the old key will stop working.
+              </p>
+            )}
+            <Btn variant="primary" size="lg" onClick={makeHandsFreeKey} disabled={handsFree.busy || !!handsFree.error && !online}>{handsFree.busy ? "One moment…" : handsFree.exists ? "Make a new key" : "Turn it on"}</Btn>
+            {handsFree.exists && <Btn variant="ghost" onClick={turnOffHandsFree} disabled={handsFree.busy} style={{ marginTop: 8, color: T.danger }}>Turn off hands-free</Btn>}
+          </>)}
+
+          {!handsFree.loading && !handsFree.setupNeeded && handsFree.key && (<>
+            {[{ label: "Address", value: handsFreeUrl, shown: handsFreeUrl.replace(/^https?:\/\//, "") }, { label: "Your key", value: handsFree.key, shown: `${handsFree.key.slice(0, 6)}••••••••${handsFree.key.slice(-4)}` }].map((row) => (
+              <div key={row.label} style={{ borderRadius: 16, padding: "10px 10px 10px 14px", marginBottom: 8, display: "flex", alignItems: "center", gap: 10, ...glass() }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <p style={{ fontSize: 11, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.04em" }}>{row.label}</p>
+                  <p style={{ fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.shown}</p>
+                </div>
+                <Pill onClick={async () => showToast((await copyText(row.value)) ? `${row.label} copied` : "Couldn't copy")}><Copy size={13} strokeWidth={2.2} />Copy</Pill>
+              </div>
+            ))}
+            <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "4px 4px 16px" }}>Treat the key like a password. Anyone who has it can add places to your account.</p>
+
+            <p style={{ fontSize: 13, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.02em", margin: "0 4px 10px" }}>Set up the shortcut (one time)</p>
+            <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
+              {[
+                <>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Save this place</b>.</>,
+                <>Add the action <b>Get Current Location</b>.</>,
+                <>Add the action <b>Get Contents of URL</b> and paste the <b>Address</b> from above.</>,
+                <>Tap the arrow on that action. Set <b>Method</b> to <b>POST</b> and <b>Request Body</b> to <b>JSON</b>.</>,
+                <>Add three <b>Text</b> fields named <Mono>key</Mono> (paste your key), <Mono>lat</Mono> (choose Current Location, then Latitude), and <Mono>lng</Mono> (choose Current Location, then Longitude).</>,
+                <>Add the action <b>Speak Text</b> so Siri tells you what was saved.</>,
+              ].map((step, i) => (
+                <li key={i} style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+                  <span style={{ width: 24, height: 24, borderRadius: 12, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: T.accent, background: T.accentSoft, border: `1px solid ${alpha(T.accent, 0.28)}` }}>{i + 1}</span>
+                  <span style={{ fontSize: 14, lineHeight: 1.5, color: T.sub }}>{step}</span>
+                </li>
+              ))}
+            </ol>
+            <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "14px 4px 16px" }}>
+              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b> To describe the spot out loud, add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <Btn variant="glass" onClick={makeHandsFreeKey} disabled={handsFree.busy}>New key</Btn>
+              <Btn variant="danger" onClick={turnOffHandsFree} disabled={handsFree.busy}>Turn off</Btn>
+            </div>
+          </>)}
         </Sheet>
 
         {/* ---------------- SHARE APP SHEET ---------------- */}
