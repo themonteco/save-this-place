@@ -36,7 +36,7 @@ export default async function handler(req) {
   }
 
   const payload = {
-    model: body.model || 'llama-3.3-70b-versatile',
+    model: body.model || 'openai/gpt-oss-120b',
     messages,
     max_tokens: body.max_tokens || 1000,
     temperature: 0.3,

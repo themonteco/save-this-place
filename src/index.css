@@ -85,6 +85,7 @@ button:disabled { cursor: default; }
   font-size: 10px; padding: 2px 8px; border-radius: 8px 0 0 8px;
 }
 .stp-map .leaflet-control-attribution a { color: rgba(247, 248, 250, 0.6); text-decoration: none; }
+.stp-tiles { filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.55); }
 .stp-pin-wrap { background: none; border: none; }
 .stp-pin {
   width: 38px; height: 38px; border-radius: 50% 50% 50% 6px; transform: rotate(-45deg);

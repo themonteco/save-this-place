@@ -103,9 +103,9 @@ Examples:
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
       body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
+        model: 'openai/gpt-oss-120b',
         messages: [{ role: 'system', content: system }, { role: 'user', content: `Raw transcript: "${text}"` }],
-        max_tokens: 200, temperature: 0.3, response_format: { type: 'json_object' }
+        max_tokens: 500, temperature: 0.3, response_format: { type: 'json_object' }
       })
     }, 6000);
     if (!res.ok) return fallback;

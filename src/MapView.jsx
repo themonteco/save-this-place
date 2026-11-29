@@ -17,8 +17,10 @@ import "leaflet/dist/leaflet.css";
 //   flyTo(lat, lng, zoom)
 //   fit()         re-frame all pins
 
-const TILE_URL = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
-const TILE_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>';
+// OpenStreetMap standard tiles need no key. They are light, so index.css darkens them (.stp-tiles).
+const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const TILE_OPTIONS = { maxZoom: 20, maxNativeZoom: 19, className: "stp-tiles", detectRetina: false };
+const TILE_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
 
 function pinIcon(pin) {
   const ring = pin.pending ? "rgba(255,122,69,0.95)" : pin.tint;
@@ -94,7 +96,7 @@ const MapView = forwardRef(function MapView({ pins, pathPoints, userLocation, fi
   useEffect(() => {
     const map = L.map(elRef.current, { zoomControl: false, attributionControl: true, worldCopyJump: true, minZoom: 0, zoomSnap: 0.25, zoomDelta: 1 });
     map.attributionControl.setPrefix(false);
-    L.tileLayer(TILE_URL, { attribution: TILE_ATTRIBUTION, subdomains: "abcd", maxZoom: 20, detectRetina: false }).addTo(map);
+    L.tileLayer(TILE_URL, { ...TILE_OPTIONS, attribution: TILE_ATTRIBUTION }).addTo(map);
     pathLayerRef.current = L.layerGroup().addTo(map);
     meLayerRef.current = L.layerGroup().addTo(map);
     pinLayerRef.current = L.layerGroup().addTo(map);
@@ -175,7 +177,7 @@ export function MiniMap({ lat, lng }) {
   useEffect(() => {
     const map = L.map(elRef.current, { zoomControl: false, attributionControl: false, dragging: false, touchZoom: false, scrollWheelZoom: false,
       doubleClickZoom: false, boxZoom: false, keyboard: false, tap: false });
-    L.tileLayer(TILE_URL, { subdomains: "abcd", maxZoom: 20 }).addTo(map);
+    L.tileLayer(TILE_URL, TILE_OPTIONS).addTo(map);
     map.setView([lat, lng], 15, { animate: false });
     L.marker([lat, lng], { icon: pinIcon({ emoji: "📍", tint: "#FF7A45" }), keyboard: false, interactive: false }).addTo(map);
     const t = setTimeout(() => map.invalidateSize(), 320);   // the sheet slides in first
