@@ -12,7 +12,7 @@ export const CATEGORIES = {
     keywords: ["shop","store","market","boutique","thrift","vintage","bookstore","record"] },
   city:    { label: "City",            tint: "#6EB9FF", emoji: "\u{1F3D9}",
     keywords: ["plaza","bridge","downtown","rooftop","museum","gallery","club","venue","theater","mural","art"] },
-  default: { label: "Places",          tint: "#A7B0C0", emoji: "\u{1F4CD}", keywords: [] }
+  default: { label: "Other",           tint: "#A7B0C0", emoji: "\u{1F4CD}", keywords: [] }
 };
 export const CATEGORY_ORDER = ["nature","camping","food","city","shop","default"];
 

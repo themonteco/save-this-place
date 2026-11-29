@@ -8,7 +8,7 @@
 //    copy is always correct and is served instantly.
 //  - Nothing from /api/, the database, or other sites is ever cached.
 
-const VERSION = 'stp-v1';
+const VERSION = 'stp-v2';
 const SHELL = `${VERSION}-shell`;
 const STATIC = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 
@@ -65,7 +65,8 @@ async function pageRequest(request) {
 
 async function assetRequest(request) {
   const cache = await caches.open(SHELL);
-  const saved = await cache.match(request);
+  // Built files have a unique name per version, so the name alone identifies them (ignore Vary headers).
+  const saved = await cache.match(request, { ignoreVary: true });
   if (saved) return saved;
   const res = await fetch(request);
   if (res && res.ok) cache.put(request, res.clone());
@@ -79,7 +80,7 @@ async function staticRequest(request) {
     if (res && res.ok) cache.put(request, res.clone());
     return res;
   } catch (e) {
-    const saved = await cache.match(request);
+    const saved = await cache.match(request, { ignoreVary: true });
     if (saved) return saved;
     throw e;
   }

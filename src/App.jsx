@@ -5,7 +5,7 @@ import {
   Share2, Copy, Send, Camera, Pencil, Search, Sparkles,
   ArrowUp, BookOpen, RefreshCw, LogOut, ChevronRight, ChevronDown, AlertCircle, Keyboard,
   CloudOff, Zap, Inbox,
-  Folder, Image as ImageIcon, Link2, Plus, LocateFixed, Route, Maximize2
+  Folder, Eye, EyeOff, Image as ImageIcon, Link2, Plus, LocateFixed, Route, Maximize2
 } from "lucide-react";
 import MapView, { MiniMap } from "./MapView.jsx";
 import { locationFromText, searchAddress, readPhotoMeta } from "./lib/geo.js";
@@ -15,7 +15,7 @@ import {
   requestPasswordReset, updatePassword,
   fetchPlaces, createPlace, updatePlace, deletePlace as sbDeletePlace, getPlacePhoto, thumbOf,
   callAsk, reverseGeocode, describeLocation,
-  getQuickKeyStatus, createQuickKey, revokeQuickKey
+  getQuickKeyStatus, createQuickKey, revokeQuickKey, deleteAccount
 } from "./lib/supabase.js";
 import {
   loadQueue, saveQueue, loadCachedPlaces, cachePlaces,
@@ -240,7 +240,7 @@ function Btn({ children, onClick, variant = "glass", disabled, style = {}, class
 
 function IconBtn({ children, onClick, label, size = 34, style = {} }) {
   return (
-    <motion.button whileTap={{ scale: 0.9 }} onClick={onClick} aria-label={label}
+    <motion.button whileTap={{ scale: 0.9 }} onClick={onClick} aria-label={label} className={size < 44 ? "stp-hit" : undefined}
       style={{ width: size, height: size, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", color: T.sub, flexShrink: 0, ...glass(), ...style }}>
       {children}
     </motion.button>
@@ -387,6 +387,8 @@ export default function App() {
   const [editBusy, setEditBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [hfManual, setHfManual] = useState(false);        // show the by-hand shortcut steps
+  const [showPassword, setShowPassword] = useState(false);
+  const [deleteStep, setDeleteStep] = useState(null);     // null | "ask" | "busy"; the delete-account confirmation
   const [hfConfirm, setHfConfirm] = useState(null);      // "new" | "off" while asking "are you sure?"
   const [groupPick, setGroupPick] = useState(null);      // ids of places stacked on one map spot
   const [shareAppOpen, setShareAppOpen] = useState(false);
@@ -760,7 +762,7 @@ export default function App() {
     try {
       await updatePassword(password);
       const u = await getCurrentUser();
-      setRecoveryMode(false); setCurrentUser(u); setAuthForm(blankAuth);
+      setRecoveryMode(false); setCurrentUser(u); setAuthForm(blankAuth); showToast("Password updated");
     } catch (e) {
       setAuthForm((f) => ({ ...f, busy: false, error: authMessage(e, "Couldn't update the password. Try again.") }));
     }
@@ -773,6 +775,21 @@ export default function App() {
     setTranscript(""); setSavePhase("idle"); setSaveError("");
     setManualMode(false); setManualName(""); setManualNotes(""); setManualPhoto(null);
     setAskInput(""); setAskResponse(null); setAskError("");
+  };
+
+  const doDeleteAccount = async () => {
+    if (!online) { showToast("You're offline. Connect to delete your account."); return; }
+    setDeleteStep("busy");
+    try {
+      await deleteAccount();
+      try { saveQueue([]); cachePlaces([]); } catch (e) {}
+      setDeleteStep(null); setPlaces([]);
+      await doSignOut();
+      showToast("Your account and places were deleted");
+    } catch (e) {
+      setDeleteStep("ask");
+      showToast(e?.setupNeeded ? "Couldn't delete: this needs a one-time database setup first." : isNetworkError(e) ? "Can't reach the server. Nothing was deleted." : "Couldn't delete your account. Nothing was removed.");
+    }
   };
 
   /* ============ VOICE SAVE FLOW ============ */
@@ -1280,7 +1297,7 @@ export default function App() {
     const pending = photoAsk; if (!pending) return;
     setPhotoAsk(null);
     const loc = userLocation || await getLocationOnce();
-    if (!loc) { showToast("Couldn't get your location"); setPhotoAsk(pending); return; }
+    if (!loc) { showToast(noLocationMessage()); setPhotoAsk(pending); return; }
     setUserLocation(loc);
     startDraft({ lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy, photo: pending.photo, thumb: pending.thumb || null, source: "photo" });
   };
@@ -1302,7 +1319,7 @@ export default function App() {
   };
   const locateMe = async () => {
     const loc = await getLocationOnce();
-    if (!loc) { showToast("Couldn't get your location"); return; }
+    if (!loc) { showToast(noLocationMessage()); return; }
     setUserLocation(loc); mapRef.current?.flyTo(loc.lat, loc.lng, 14);
   };
 
@@ -1352,11 +1369,16 @@ export default function App() {
     } catch (e) {}
   };
   const stopAskListening = () => { try { askRecognitionRef.current?.stop(); } catch (e) {} setAskListening(false); };
+  const lastLocationDeniedRef = useRef(false);
+  const noLocationMessage = () => lastLocationDeniedRef.current
+    ? "Location access is off for this app. Turn it on in Settings, then try again."
+    : "Couldn't get your location. Check that Location Services are on, then try again.";
   const getLocationOnce = () => new Promise((resolve) => {
+    lastLocationDeniedRef.current = false;
     if (!navigator.geolocation) return resolve(null);
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }),
-      () => resolve(null),
+      (err) => { lastLocationDeniedRef.current = err?.code === 1; resolve(null); },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
   });
@@ -1468,7 +1490,7 @@ ${JSON.stringify(ctx, null, 2)}`;
           style={{ flex: 1, minWidth: 0, textAlign: "left", display: "flex", alignItems: "center", gap: 12, padding: "11px 10px 11px 12px" }}>
           <Thumb place={place} />
           <div style={{ flex: 1, minWidth: 0 }}>
-            <p style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{place.name}</p>
+            <p style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{isUnsorted && !place.pending ? whenExact(place.createdAt) : place.name}</p>
             <p style={{ fontSize: 13, color: T.sub, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {place.pending ? (
                 <span style={{ color: place.syncError ? T.danger : T.accent, fontWeight: 600 }}>{place.syncError ? "Couldn't upload" : "Waiting for signal"}</span>
@@ -1477,7 +1499,7 @@ ${JSON.stringify(ctx, null, 2)}`;
               ) : (
                 <span style={{ color: cat.tint, fontWeight: 600 }}>{sub ? sub.label : cat.label}</span>
               )}
-              <span style={{ color: T.faint }}> · </span>{isUnsorted ? whenExact(place.createdAt) : timeAgo(place.createdAt)}
+              <span style={{ color: T.faint }}> · </span>{isUnsorted ? (place.pending ? whenExact(place.createdAt) : place.name) : timeAgo(place.createdAt)}
               {place.notes && <><span style={{ color: T.faint }}> · </span>{place.notes}</>}
             </p>
           </div>
@@ -1568,7 +1590,11 @@ ${JSON.stringify(ctx, null, 2)}`;
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {isSignUp && <input className="field" type="text" value={authForm.name} onChange={(e) => setAuthForm((f) => ({ ...f, name: e.target.value, error: "" }))} placeholder="Your name" autoComplete="name" onKeyDown={onEnter} />}
             {(isSignUp || isSignIn || isForgot) && <input className="field" type="email" value={authForm.email} onChange={(e) => setAuthForm((f) => ({ ...f, email: e.target.value, error: "" }))} placeholder="Email" autoComplete="email" inputMode="email" autoCapitalize="none" onKeyDown={onEnter} />}
-            {(isSignUp || isSignIn || isReset) && <input className="field" type="password" value={authForm.password} onChange={(e) => setAuthForm((f) => ({ ...f, password: e.target.value, error: "" }))} placeholder={isReset ? "New password (6+ characters)" : isSignUp ? "Password (6+ characters)" : "Password"} autoComplete={isSignUp || isReset ? "new-password" : "current-password"} onKeyDown={onEnter} />}
+            {(isSignUp || isSignIn || isReset) && <div style={{ position: "relative" }}><input className="field" style={{ paddingRight: 52 }} type={showPassword ? "text" : "password"} value={authForm.password} onChange={(e) => setAuthForm((f) => ({ ...f, password: e.target.value, error: "" }))} placeholder={isReset ? "New password (6+ characters)" : isSignUp ? "Password (6+ characters)" : "Password"} autoComplete={isSignUp || isReset ? "new-password" : "current-password"} onKeyDown={onEnter} />
+              <button type="button" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword}
+                style={{ position: "absolute", right: 4, top: 0, bottom: 0, width: 44, display: "flex", alignItems: "center", justifyContent: "center", color: T.mute }}>
+                {showPassword ? <EyeOff size={18} strokeWidth={2} /> : <Eye size={18} strokeWidth={2} />}
+              </button></div>}
           </div>
           {isSignIn && (
             <button onClick={() => setAuthForm((f) => ({ ...f, mode: "forgot", error: "", notice: "", password: "" }))} style={{ alignSelf: "flex-start", marginTop: 12, fontSize: 14, fontWeight: 600, color: T.accent }}>Forgot password?</button>
@@ -1580,7 +1606,7 @@ ${JSON.stringify(ctx, null, 2)}`;
             <Btn variant="primary" size="lg" onClick={primaryHandler} disabled={authForm.busy}>{primaryLabel}</Btn>
           </div>
           {(isForgot || isReset) ? (
-            <Btn variant="ghost" onClick={() => { setRecoveryMode(false); setAuthForm((f) => ({ ...f, mode: "signin", error: "", notice: "", password: "" })); }} style={{ marginTop: 8 }}>Back to sign in</Btn>
+            <Btn variant="ghost" onClick={() => { setRecoveryMode(false); setAuthForm((f) => ({ ...f, mode: "signin", error: "", notice: "", password: "" })); }} style={{ marginTop: 8 }}>{currentUser ? "Cancel" : "Back to sign in"}</Btn>
           ) : (
             <Btn variant="ghost" onClick={() => setAuthForm((f) => ({ ...f, mode: isSignUp ? "signin" : "signup", error: "", notice: "" }))} style={{ marginTop: 8 }}>
               {isSignUp ? "Already have an account? Sign in" : "New here? Create an account"}
@@ -1622,7 +1648,7 @@ ${JSON.stringify(ctx, null, 2)}`;
               </Pill>
             )}
             <IconBtn onClick={() => setShareAppOpen(true)} label="Share app"><Share2 size={15} strokeWidth={2.2} /></IconBtn>
-            <motion.button whileTap={{ scale: 0.9 }} onClick={() => setShowProfile(true)} aria-label="Profile"
+            <motion.button whileTap={{ scale: 0.9 }} onClick={() => setShowProfile(true)} aria-label="Profile" className="stp-hit"
               style={{ width: 34, height: 34, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: "#fff",
                 background: `linear-gradient(145deg, ${T.accent}, ${T.accentDeep})`, border: `1px solid ${alpha(T.accent, 0.6)}`, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.35)" }}>
               {initialsOf(currentUser.name)}
@@ -1981,7 +2007,15 @@ ${JSON.stringify(ctx, null, 2)}`;
                     <div key={regionName} style={{ marginBottom: 22 }}>
                       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "0 4px 8px" }}>
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: T.mute, letterSpacing: "0.02em", textTransform: "uppercase" }}>{byFolder && regionName !== "No folder" && <Folder size={13} strokeWidth={2.4} />}{regionName}</span>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: T.faint }}>{list.length}</span>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                          {byFolder && regionName !== "No folder" && (
+                            <button onClick={() => shareRoute(list, `${regionName}: ${list.length} ${list.length === 1 ? "place" : "places"} from my Save This Place`)} aria-label={`Share folder ${regionName}`}
+                              style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 600, color: T.accent, padding: "12px 6px", margin: "-12px -6px" }}>
+                              <Share2 size={12} strokeWidth={2.4} />Share folder
+                            </button>
+                          )}
+                          <span style={{ fontSize: 12, fontWeight: 600, color: T.faint }}>{list.length}</span>
+                        </span>
                       </div>
                       <div style={{ borderRadius: 22, overflow: "hidden", ...glass() }}>
                         {list.map((place, i) => renderPlaceRow(place, i, false))}
@@ -2090,6 +2124,21 @@ ${JSON.stringify(ctx, null, 2)}`;
             </p>
           )}
           <Btn variant="danger" onClick={doSignOut} icon={LogOut}>Sign out</Btn>
+          <Btn variant="ghost" onClick={() => { setShowProfile(false); setAuthForm({ ...blankAuth, mode: "reset" }); setRecoveryMode(true); }} style={{ marginTop: 8 }}>Change password</Btn>
+          {deleteStep ? (
+            <div style={{ borderRadius: 18, padding: "14px 14px 12px", marginTop: 8, ...glass() }}>
+              <p style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Delete your account?</p>
+              <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, marginBottom: 12 }}>
+                This permanently removes your account and all {places.length} saved {places.length === 1 ? "place" : "places"}, photos included. It can't be undone.
+              </p>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <Btn variant="glass" onClick={() => setDeleteStep(null)} disabled={deleteStep === "busy"}>Keep it</Btn>
+                <Btn variant="danger" onClick={doDeleteAccount} disabled={deleteStep === "busy"}>{deleteStep === "busy" ? "Deleting…" : "Yes, delete"}</Btn>
+              </div>
+            </div>
+          ) : (
+            <Btn variant="ghost" onClick={() => setDeleteStep("ask")} style={{ marginTop: 2, color: T.danger }}>Delete account</Btn>
+          )}
           <p style={{ fontSize: 12, color: T.mute, textAlign: "center", marginTop: 14, lineHeight: 1.5 }}>Your places sync to every device you sign in on.</p>
         </Sheet>
 
@@ -2126,10 +2175,10 @@ ${JSON.stringify(ctx, null, 2)}`;
                 {p.folder && <Pill style={{ fontSize: 12, padding: "5px 10px" }}><Folder size={12} strokeWidth={2.2} />{p.folder}</Pill>}
                 {p.region && <span style={{ fontSize: 13, fontWeight: 500, color: T.sub, marginLeft: 4 }}>{p.region}</span>}
               </div>
-              <div style={{ margin: "0 2px 16px", display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, fontSize: 12, color: T.mute }}>
-                <span>{dist && <b style={{ color: T.sub, fontWeight: 600 }}>{dist} away · </b>}Saved {timeAgo(p.createdAt)}{p.accuracy ? ` · ±${Math.round(p.accuracy)} m` : ""}</span>
+              <div style={{ margin: "0 2px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 14, color: T.sub }}>
+                <span>{dist && <b style={{ color: T.text, fontWeight: 600 }}>{dist} away · </b>}Saved {timeAgo(p.createdAt)}</span>
                 <button onClick={async () => showToast((await copyText(`${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`)) ? "Coordinates copied" : "Couldn't copy")} aria-label="Copy coordinates"
-                  style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 11, color: T.mute, flexShrink: 0, padding: "6px 0" }}>{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</button>
+                  style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 11, color: T.mute, flexShrink: 0, padding: "16px 0", margin: "-10px 0" }}>{p.accuracy ? `±${Math.round(p.accuracy)} m · ` : ""}{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</button>
               </div>
               <Btn variant="primary" size="lg" onClick={() => sharePlace(p)} icon={Share2} style={{ marginBottom: 8 }}>Share</Btn>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
@@ -2263,7 +2312,7 @@ ${JSON.stringify(ctx, null, 2)}`;
             {searchResults && searchResults.length > 0 && (
               <div style={{ borderRadius: 20, overflow: "hidden", marginTop: 12, ...glass() }}>
                 {searchResults.map((r, i) => (
-                  <motion.button key={`${r.lat},${r.lng},${i}`} whileTap={{ scale: 0.99 }} onClick={() => startDraft({ lat: r.lat, lng: r.lng, name: r.name, source: "search" })}
+                  <motion.button key={`${r.lat},${r.lng},${i}`} whileTap={{ scale: 0.99 }} onClick={() => startDraft({ lat: r.lat, lng: r.lng, name: r.name, address: r.detail || "", source: "search" })}
                     style={{ width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderTop: i === 0 ? "none" : `1px solid ${T.line}` }}>
                     <MapPin size={17} strokeWidth={2.1} color={T.accent} style={{ flexShrink: 0 }} />
                     <span style={{ flex: 1, minWidth: 0 }}>
@@ -2312,10 +2361,12 @@ ${JSON.stringify(ctx, null, 2)}`;
             <div style={{ borderRadius: 16, padding: "10px 14px", marginBottom: 10, display: "flex", alignItems: "center", gap: 10, ...glass() }}>
               <MapPin size={16} strokeWidth={2.1} color={T.accent} style={{ flexShrink: 0 }} />
               <div style={{ minWidth: 0 }}>
-                <p style={{ fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text }}>{draft.lat.toFixed(5)}, {draft.lng.toFixed(5)}</p>
+                {draft.address
+                  ? <p style={{ fontSize: 14, color: T.text, lineHeight: 1.35 }}>{draft.address}</p>
+                  : <p style={{ fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text }}>{draft.lat.toFixed(5)}, {draft.lng.toFixed(5)}</p>}
                 <p style={{ fontSize: 12, color: T.mute }}>
                   {draft.fromPhoto ? `From the photo${draft.createdAt ? `, taken ${new Date(draft.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}` : ""}`
-                    : draft.source === "link" ? "From your link" : draft.source === "search" ? "From search" : draft.source === "pin" ? "Where you dropped the pin" : "Where you are now"}
+                    : draft.source === "link" ? "From your link" : draft.source === "search" ? (draft.address ? `From search · ${draft.lat.toFixed(5)}, ${draft.lng.toFixed(5)}` : "From search") : draft.source === "pin" ? "Where you dropped the pin" : "Where you are now"}
                 </p>
               </div>
             </div>
@@ -2389,12 +2440,28 @@ ${JSON.stringify(ctx, null, 2)}`;
                 </li>
               ))}
             </ol>
-            <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "0 4px 14px" }}>
-              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b> To describe the spot out loud, edit the shortcut: add a <b>Dictate Text</b> action first and send it as a fourth field named <Mono>text</Mono>.
+            <p style={{ fontSize: 13, color: T.sub, lineHeight: 1.5, margin: "0 4px 12px" }}>
+              Then say <b style={{ color: T.text }}>"Hey Siri, save this place."</b> Siri pins where you are, asks what it is, and names it from what you say.
+            </p>
+            <a href={`shortcuts://import-shortcut?url=${encodeURIComponent((typeof window !== "undefined" ? window.location.origin : "") + "/pin-this-place.shortcut")}&name=${encodeURIComponent("Pin this place")}`}
+              style={{ width: "100%", padding: "13px 16px", borderRadius: 16, fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, textDecoration: "none", color: T.text, marginBottom: 6, ...glass() }}>
+              <Zap size={16} strokeWidth={2.2} />Also add a silent one
+            </a>
+            <p style={{ fontSize: 12, color: T.mute, lineHeight: 1.5, margin: "0 4px 14px" }}>
+              <b style={{ color: T.sub }}>"Hey Siri, pin this place"</b> saves the spot with no questions. It lands in Unsorted to name later.
             </p>
             <button onClick={() => setHfManual((v) => !v)} aria-expanded={hfManual} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: T.sub, margin: "0 4px 12px" }}>
               {hfManual ? <ChevronDown size={14} strokeWidth={2.4} /> : <ChevronRight size={14} strokeWidth={2.4} />}Set it up by hand instead
             </button>
+            {hfManual && (
+              <div style={{ borderRadius: 16, padding: "10px 10px 10px 14px", marginBottom: 12, display: "flex", alignItems: "center", gap: 10, ...glass() }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <p style={{ fontSize: 11, fontWeight: 600, color: T.mute, textTransform: "uppercase", letterSpacing: "0.04em" }}>Address</p>
+                  <p style={{ fontSize: 12, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", color: T.text, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{handsFreeUrl}</p>
+                </div>
+                <Pill onClick={async () => showToast((await copyText(handsFreeUrl)) ? "Address copied" : "Couldn't copy")}><Copy size={13} strokeWidth={2.2} />Copy</Pill>
+              </div>
+            )}
             {hfManual && <ol style={{ margin: "0 0 14px", padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 10 }}>
               {[
                 <>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Save this place</b>.</>,
@@ -2410,10 +2477,12 @@ ${JSON.stringify(ctx, null, 2)}`;
                 </li>
               ))}
             </ol>}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <Btn variant="glass" onClick={() => setHfConfirm("new")} disabled={handsFree.busy}>New key</Btn>
-              <Btn variant="danger" onClick={() => setHfConfirm("off")} disabled={handsFree.busy}>Turn off</Btn>
-            </div>
+            {hfConfirm ? hfConfirmBox : (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <Btn variant="glass" onClick={() => setHfConfirm("new")} disabled={handsFree.busy}>New key</Btn>
+                <Btn variant="danger" onClick={() => setHfConfirm("off")} disabled={handsFree.busy}>Turn off</Btn>
+              </div>
+            )}
           </>)}
         </Sheet>
 
@@ -2434,7 +2503,7 @@ ${JSON.stringify(ctx, null, 2)}`;
             <div style={{ position: "absolute", left: 16, right: 16, bottom: screen === "map" ? "calc(var(--sab) + 158px)" : "calc(var(--sab) + 96px)", zIndex: 60, display: "flex", justifyContent: "center", pointerEvents: "none" }}>
               <motion.div role="status" initial={{ opacity: 0, y: 16, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.98 }} transition={{ duration: 0.18 }}
                 style={{ maxWidth: "100%", padding: "11px 18px", borderRadius: 22, display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600, lineHeight: 1.35, ...frosted() }}>
-                {/^(Couldn't|No signal|Microphone|Map isn't|Voice isn't|Nothing to paste)/.test(toast)
+                {/^(Couldn't|No signal|Microphone|Map isn't|Voice isn't|Nothing to paste|Location access is off|Can't reach|You're offline\. Connect)/.test(toast)
                   ? <AlertCircle size={15} strokeWidth={2.4} color={T.danger} style={{ flexShrink: 0 }} />
                   : <Check size={14} strokeWidth={2.6} color={T.ok} style={{ flexShrink: 0 }} />}
                 <span>{toast}</span>

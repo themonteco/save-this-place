@@ -129,6 +129,16 @@ export async function updatePassword(newPassword) {
   if (error) throw error;
 }
 
+// Permanently deletes the signed-in account. Places, photos, and the hands-free key go with it
+// (the database removes them when the account row is deleted). Needs migration-005.
+export async function deleteAccount() {
+  const { error } = await supabase.rpc('delete_my_account');
+  if (error) {
+    if (error.code === 'PGRST202' || error.code === '42883' || /delete_my_account/.test(String(error.message || ''))) error.setupNeeded = true;
+    throw error;
+  }
+}
+
 // ============ PLACES ============
 function rowToPlace(row) {
   return {

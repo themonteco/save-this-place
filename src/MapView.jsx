@@ -75,8 +75,8 @@ const MapView = forwardRef(function MapView({ pins, pathPoints, userLocation, fi
     const map = mapRef.current; if (!map) return;
     const list = pinsRef.current;
     if (list.length > 1) {
-      // Padding leaves room for the chips on top and the tab bar below. Far-apart places need the whole world.
-      map.fitBounds(L.latLngBounds(list.map((p) => [p.lat, p.lng])), { paddingTopLeft: [44, 96], paddingBottomRight: [44, 120], maxZoom: 15, animate });
+      // Padding leaves room for the chips on top, the tab bar below, and the round buttons on the right. Far-apart places need the whole world.
+      map.fitBounds(L.latLngBounds(list.map((p) => [p.lat, p.lng])), { paddingTopLeft: [44, 96], paddingBottomRight: [84, 120], maxZoom: 15, animate });
     } else if (list.length === 1) {
       map.setView([list[0].lat, list[0].lng], 14, { animate });
     } else if (userRef.current) {

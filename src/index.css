@@ -78,7 +78,11 @@ button:disabled { cursor: default; }
 
 /* ---------- Map ---------- */
 .stp-map { z-index: 0; background: #0B0C10; outline: none; }
-.stp-map.leaflet-container { font: inherit; background: #0B0C10; }
+/* Same colour as the darkened ocean, so a zoomed-out world has sea above and below instead of empty bands. */
+.stp-map.leaflet-container { font: inherit; background: #2b3d42; }
+/* Small round buttons keep their look but get a 44pt touch area. */
+.stp-hit { position: relative; }
+.stp-hit::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
 .stp-map .leaflet-bottom { bottom: calc(var(--sab) + 84px); }
 .stp-map .leaflet-control-attribution {
   background: rgba(10, 11, 16, 0.6); color: rgba(247, 248, 250, 0.45);
