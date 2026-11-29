@@ -1140,7 +1140,12 @@ export default function App() {
   const openGoogleMaps = (p) => window.open(buildGoogleUrl(p), "_blank");
   const copyText = async (t) => {
     try { await navigator.clipboard.writeText(t); return true; } catch (e) {
-      try { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta); return true; } catch (e2) { return false; }
+      try {
+        const ta = document.createElement("textarea"); ta.value = t; ta.setAttribute("readonly", "");
+        ta.style.position = "fixed"; ta.style.top = "0"; ta.style.left = "0"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, t.length);
+        const ok = document.execCommand("copy"); document.body.removeChild(ta); return ok;
+      } catch (e2) { return false; }
     }
   };
   const sharePlace = async (p) => {
@@ -2410,8 +2415,6 @@ ${JSON.stringify(ctx, null, 2)}`;
               <Btn variant="danger" onClick={() => setHfConfirm("off")} disabled={handsFree.busy}>Turn off</Btn>
             </div>
           </>)}
-        </Sheet>
-
         </Sheet>
 
         {/* ---------------- SHARE APP SHEET ---------------- */}
